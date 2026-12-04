@@ -6893,6 +6893,242 @@
                 }
             ],
             "watt": 690.0
+        },
+        {
+            "name": "layher greca 257cm",
+            "uniqueId": 82,
+            "mesh3d": "Models/layher_greca_257cm",
+            "tags": [
+                "structure",
+                "structure-horizontal",
+                "layher"
+            ],
+            "links": [
+                {
+                    "posdir": [
+                        0.036,
+                        0.0,
+                        0.4,
+                        0.0,
+                        0.0,
+                        0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.015,
+                    "type": 14,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        2.534,
+                        0.0,
+                        0.4,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.015,
+                    "type": 14,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        0.036,
+                        0.0,
+                        -0.1,
+                        0.0,
+                        0.0,
+                        0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.015,
+                    "type": 14,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        2.534,
+                        0.0,
+                        -0.1,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.015,
+                    "type": 14,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        0.072,
+                        0.0,
+                        0.40,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.025,
+                    "type": 51,
+                    "allowrotations": "none",
+                    "cylindricaltype": true,
+                    "length": 2.4
+                },
+                {
+                    "posdir": [
+                        0.072,
+                        0.0,
+                        -0.10,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.025,
+                    "type": 2,
+                    "allowrotations": "none",
+                    "cylindricaltype": true,
+                    "length": 2.4
+                }
+            ]
+        },
+        {
+            "name": "layher cavalla 257cm",
+            "uniqueId": 83,
+            "mesh3d": "Models/layher_cavalla_257cm",
+            "tags": [
+                "structure",
+                "structure-horizontal",
+                "layher"
+            ],
+            "links": [
+                {
+                    "posdir": [
+                        0.036,
+                        0.0,
+                        0.4,
+                        0.0,
+                        0.0,
+                        0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.015,
+                    "type": 14,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        2.534,
+                        0.0,
+                        0.4,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.015,
+                    "type": 14,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        0.072,
+                        0.0,
+                        0.40,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.025,
+                    "type": 51,
+                    "allowrotations": "none",
+                    "cylindricaltype": true,
+                    "length": 2.4
+                }
+            ]
+        },
+        {
+            "name": "layher grattugia larga 33cm 257cm",
+            "uniqueId": 84,
+            "mesh3d": "Models/layher_grattugia_l33_257cm",
+            "tags": [
+                "structure",
+                "structure-horizontal",
+                "layher"
+            ],
+            "links": [
+                {
+                    "posdir": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0,
+                        0.0
+                    ],
+                    "displayradius": 0.015,
+                    "type": 52,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        0.0,
+                        2.57,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "displayradius": 0.015,
+                    "type": 52,
+                    "allowrotations": "none"
+                }
+            ]
+        },
+        {
+            "name": "layher grattugia larga 19cm 257cm",
+            "uniqueId": 85,
+            "mesh3d": "Models/layher_grattugia_l19_257cm",
+            "tags": [
+                "structure",
+                "structure-horizontal",
+                "layher"
+            ],
+            "links": [
+                {
+                    "posdir": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0,
+                        0.0
+                    ],
+                    "displayradius": 0.015,
+                    "type": 52,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        0.0,
+                        2.57,
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "displayradius": 0.015,
+                    "type": 52,
+                    "allowrotations": "none"
+                }
+            ]
         }
     ],
     "variants": [

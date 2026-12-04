@@ -331,7 +331,10 @@ def _is_link_connected_in_connections(link, connections):
 def _link_accepts_multiple_connections(link):
     return (
         link is not None
-        and int(link.type) == int(StagehandLinkType.PIPE)
+        and int(link.type) in {
+            int(StagehandLinkType.PIPE),
+            int(StagehandLinkType.LAYHER_GRATTUGIA_F),
+        }
     )
 
 
@@ -439,6 +442,11 @@ def _link_forward(rotation):
 def _is_pipe_attachment_pair(link, other_link):
     link_type = StagehandLinkType(int(link.type))
     other_link_type = StagehandLinkType(int(other_link.type))
+    if {link_type, other_link_type} == {
+        StagehandLinkType.LAYHER_GRATTUGIA_F,
+        StagehandLinkType.LAYHER_GRATTUGIA_M,
+    }:
+        return True
     return (
         (
             link_type == StagehandLinkType.PIPE
@@ -1838,11 +1846,16 @@ def _iter_cylindrical_search_bucket_range(min_point, max_point):
 
 
 def _is_pipe_item(item):
-    return item.link.cylindricalType and int(item.link.type) == int(StagehandLinkType.PIPE)
+    return item.link.cylindricalType and int(item.link.type) in {
+        int(StagehandLinkType.PIPE),
+        int(StagehandLinkType.LAYHER_GRATTUGIA_F),
+    }
 
 
 def _is_pipe_attachment_item(item):
     link_type = StagehandLinkType(int(item.link.type))
+    if link_type == StagehandLinkType.LAYHER_GRATTUGIA_M:
+        return True
     return (
         link_type != StagehandLinkType.PIPE
         and are_link_types_compatible(link_type, StagehandLinkType.PIPE)

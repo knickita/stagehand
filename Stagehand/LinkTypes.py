@@ -60,6 +60,8 @@ class StagehandLinkType(IntEnum):
     VIO_208_UP = 48
     VIO_208_DOWN = 49
     LITECPIPE = 50
+    LAYHER_GRATTUGIA_F = 51
+    LAYHER_GRATTUGIA_M = 52
 
 
 LINK_COMPATIBILITY = {
@@ -125,6 +127,8 @@ LINK_COMPATIBILITY = {
     StagehandLinkType.VIO_208_UP: (StagehandLinkType.VIO_208_DOWN,),
     StagehandLinkType.VIO_208_DOWN: (StagehandLinkType.VIO_208_UP,),
     StagehandLinkType.LITECPIPE: (StagehandLinkType.LITECPIPE,),
+    StagehandLinkType.LAYHER_GRATTUGIA_F: (StagehandLinkType.LAYHER_GRATTUGIA_M,),
+    StagehandLinkType.LAYHER_GRATTUGIA_M: (StagehandLinkType.LAYHER_GRATTUGIA_F,),
 }
 
 
