@@ -4,7 +4,7 @@ Area lights currently use their centre as a single emitter (hard shadows).
 World lighting, light node trees and indirect illumination are not evaluated.
 """
 
-from math import cos, pi
+from math import cos, pi, tan
 
 import numpy as np
 from mathutils import Matrix, Vector
@@ -62,7 +62,7 @@ LIGHT_FRAGMENT = LIGHT_ATTENUATION + '''
 float shadowVisibility(vec3 position, float incidence) {
     if (lightData.parameters.y < 0.5) return 1.0;
     int face = 0;
-    if (lightData.positionType.w > 0.5) {
+    if (lightData.positionType.w == 1.0 || lightData.positionType.w == 3.0) {
         vec3 delta = position - lightData.positionType.xyz;
         vec3 magnitude = abs(delta);
         if (magnitude.x >= magnitude.y && magnitude.x >= magnitude.z)
@@ -151,6 +151,7 @@ def scene_lights(depsgraph, context=None):
             'color': color, 'energy': diffuse_energy / normalization,
             'volume_energy': volume_energy / normalization,
             'outer': outer, 'inner': inner, 'shadow': data.use_shadow,
+            'spot_angle': getattr(data, 'spot_size', pi),
             'near': max(0.001, getattr(data, 'shadow_buffer_clip_start', 0.05)),
             'cutoff': data.cutoff_distance if data.use_custom_distance else 0.0,
         })
@@ -200,6 +201,12 @@ def shadow_matrices(light, corners, fog_origin=None, fog_distance=100.0):
     projection = Matrix(((1, 0, 0, 0), (0, 1, 0, 0),
                          (0, 0, -(far + near) / (far - near), -2 * far * near / (far - near)),
                          (0, 0, -1, 0)))
+    if light['kind'] == 2:
+        # A spotlight only emits inside its cone; one perspective map covers it.
+        half_angle = min(light['spot_angle'] * 0.5, pi * 0.5 - 1e-6)
+        focal = 1.0 / tan(half_angle)
+        projection[0][0] = projection[1][1] = focal
+        return [projection @ light['matrix'].inverted()]
     matrices = []
     for direction in CUBE_DIRECTIONS:
         rotation = Vector(direction).to_track_quat('-Z', 'Y').to_matrix().to_4x4()

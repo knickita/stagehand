@@ -9,9 +9,13 @@ from .RegistrationUtils import (
 )
 from .StageLighting import (
     LIGHT_BLOCK, LIGHT_FRAGMENT, SHADOW_SIZE, light_uniforms,
-    scene_bounds, scene_lights, shadow_matrices,
+    scene_lights, shadow_matrices,
 )
 from .StageVolume import VolumePass, create_shaders as create_volume_shaders
+from .StageGeometry import (
+    GeometryCache, INSTANCE_BLOCK, INSTANCE_VERTEX, instance_buffers,
+    register_tracking, unregister_tracking,
+)
 
 
 ENGINE_ID = 'STAGE_ENGINE'
@@ -74,31 +78,25 @@ class STAGEHAND_PT_render_environment(bpy.types.Panel):
 
 
 def _scene_geometry(depsgraph, context=None):
-    """Copy evaluated meshes once, keeping a transform for every instance."""
-    meshes = {}
-    instances = []
-    for instance in depsgraph.object_instances:
-        obj = instance.object
-        if obj.type != 'MESH' or not instance.show_self:
-            continue
-        if context is not None and not instance.is_instance:
-            if not obj.original.visible_get(
-                view_layer=context.view_layer, viewport=context.space_data
-            ):
-                continue
-        mesh = obj.data
-        key = mesh.as_pointer()
-        if key not in meshes:
-            mesh.calc_loop_triangles()
-            if not mesh.loop_triangles:
-                continue
-            vertices = np.empty(len(mesh.vertices) * 3, dtype=np.float32)
-            triangles = np.empty(len(mesh.loop_triangles) * 3, dtype=np.int32)
-            mesh.vertices.foreach_get('co', vertices)
-            mesh.loop_triangles.foreach_get('vertices', triangles)
-            meshes[key] = (vertices.reshape(-1, 3), triangles.reshape(-1, 3))
-        instances.append((key, instance.matrix_world.copy()))
-    return meshes, instances
+    """Uncached snapshot, also useful to consumers outside a render instance."""
+    return GeometryCache().update(depsgraph, context)
+
+
+def _update_scene(engine, depsgraph, context=None):
+    if getattr(engine, '_geometry_cache', None) is None:
+        engine._geometry_cache = GeometryCache()
+        engine._gpu_instances = {}
+    cache = engine._geometry_cache
+    engine._geometry = cache.update(depsgraph, context)
+    for key in tuple(engine._batches):
+        if key in cache.changed_meshes:
+            del engine._batches[key]
+    for key in tuple(engine._gpu_instances):
+        if key not in cache.groups:
+            del engine._gpu_instances[key]
+    engine._lights = scene_lights(depsgraph, context)
+    scene = context.scene if context is not None else depsgraph.scene_eval
+    engine._ambient, engine._fog = _environment_snapshot(scene)
 
 
 class STAGEHAND_RENDER_engine(bpy.types.RenderEngine):
@@ -118,6 +116,8 @@ class STAGEHAND_RENDER_engine(bpy.types.RenderEngine):
         self._ambient = (0.0, 0.0, 0.0)
         self._fog = 0.0
         self._volume_shaders = None
+        self._geometry_cache = GeometryCache()
+        self._gpu_instances = {}
 
     def _ensure_shader(self):
         import gpu
@@ -125,12 +125,14 @@ class STAGEHAND_RENDER_engine(bpy.types.RenderEngine):
         if self._shader is None:
             info = gpu.types.GPUShaderCreateInfo()
             info.vertex_in(0, 'VEC3', 'position')
-            info.push_constant('MAT4', 'modelViewProjection')
+            info.push_constant('MAT4', 'viewProjection')
             info.push_constant('VEC3', 'ambientColor')
+            info.typedef_source(INSTANCE_BLOCK)
+            info.uniform_buf(1, 'StageInstances', 'instanceData')
             info.fragment_out(0, 'VEC4', 'color')
-            info.vertex_source('''
+            info.vertex_source(INSTANCE_VERTEX + '''
 void main() {
-    gl_Position = modelViewProjection * vec4(position, 1.0);
+    gl_Position = viewProjection * (instanceMatrix() * vec4(position, 1.0));
 }
 ''')
             info.fragment_source('void main() { color = vec4(ambientColor, 1.0); }')
@@ -142,17 +144,18 @@ void main() {
             interface.smooth('VEC3', 'worldPosition')
             lighting = gpu.types.GPUShaderCreateInfo()
             lighting.vertex_in(0, 'VEC3', 'position')
-            lighting.push_constant('MAT4', 'modelViewProjection')
-            lighting.push_constant('MAT4', 'modelMatrix')
+            lighting.push_constant('MAT4', 'viewProjection')
+            lighting.uniform_buf(1, 'StageInstances', 'instanceData')
             lighting.vertex_out(interface)
             lighting.fragment_out(0, 'VEC4', 'color')
-            lighting.typedef_source(LIGHT_BLOCK)
+            lighting.typedef_source(LIGHT_BLOCK + INSTANCE_BLOCK)
             lighting.uniform_buf(0, 'StageLight', 'lightData')
             lighting.sampler(0, 'FLOAT_2D', 'shadowAtlas')
-            lighting.vertex_source('''
+            lighting.vertex_source(INSTANCE_VERTEX + '''
 void main() {
-    worldPosition = (modelMatrix * vec4(position, 1.0)).xyz;
-    gl_Position = modelViewProjection * vec4(position, 1.0);
+    vec4 world = instanceMatrix() * vec4(position, 1.0);
+    worldPosition = world.xyz;
+    gl_Position = viewProjection * world;
 }
 ''')
             lighting.fragment_source(LIGHT_FRAGMENT)
@@ -161,21 +164,25 @@ void main() {
             self._shader = surface_shader
         return self._shader
 
-    def _draw_batches(self, shader, view_projection, world_positions=False):
+    def _draw_batches(self, shader, view_projection):
         from gpu_extras.batch import batch_for_shader
 
-        meshes, instances = self._geometry
+        meshes, _ = self._geometry
         shader.bind()
-        for key, matrix in instances:
+        shader.uniform_float('viewProjection', view_projection)
+        for key, matrices in self._geometry_cache.groups.items():
             if key not in self._batches:
                 vertices, triangles = meshes[key]
                 self._batches[key] = batch_for_shader(
                     shader, 'TRIS', {'position': vertices}, indices=triangles
                 )
-            shader.uniform_float('modelViewProjection', view_projection @ matrix)
-            if world_positions:
-                shader.uniform_float('modelMatrix', matrix)
-            self._batches[key].draw(shader)
+            cached = self._gpu_instances.get(key)
+            if cached is None or cached[0] is not matrices:
+                cached = matrices, instance_buffers(matrices)
+                self._gpu_instances[key] = cached
+            for buffer, count in cached[1]:
+                shader.uniform_block('instanceData', buffer)
+                self._batches[key].draw_instanced(shader, instance_count=count)
 
     def _draw_geometry(self, view_projection, background, view=None, perspective=True):
         import gpu
@@ -219,16 +226,21 @@ void main() {
         shader.bind()
         shader.uniform_float('ambientColor', self._ambient)
         self._draw_batches(shader, view_projection)
-        corners = scene_bounds(self._geometry)
+        corners = self._geometry_cache.bounds
         if not self._lights:
             return
         # Reuse one atlas across lights, keeping GPU memory bounded.
         shadows_enabled = corners and any(light['shadow'] for light in self._lights)
         size = SHADOW_SIZE if shadows_enabled else 1
-        shadow_texture = gpu.types.GPUTexture((size * 3, size * 2), format='R32F')
-        shadow_depth = gpu.types.GPUTexture((size * 3, size * 2), format='DEPTH_COMPONENT32F')
+        cube = any(light['shadow'] and light['kind'] in (1, 3) for light in self._lights)
+        atlas_size = (size * 3, size * 2) if cube else (size, size)
+        shadow_texture = gpu.types.GPUTexture(atlas_size, format='R32F')
+        shadow_depth = gpu.types.GPUTexture(atlas_size, format='DEPTH_COMPONENT32F')
         shadow = gpu.types.GPUFrameBuffer(depth_slot=shadow_depth, color_slots=(shadow_texture,))
         for light in self._lights:
+            volume_rect = volume.light_rect(light) if volume is not None else None
+            if light['energy'] <= 0.0 and volume_rect is None:
+                continue
             if corners:
                 matrices = shadow_matrices(light, corners, volume.eye if volume is not None else None)
             else:
@@ -239,7 +251,7 @@ void main() {
                     gpu.state.blend_set('NONE')
                     gpu.state.depth_test_set('LESS_EQUAL')
                     gpu.state.depth_mask_set(True)
-                    gpu.state.viewport_set(0, 0, size * 3, size * 2)
+                    gpu.state.viewport_set(0, 0, *atlas_size)
                     gpu.state.active_framebuffer_get().clear(color=(1, 1, 1, 1), depth=1.0)
                     for face, matrix in enumerate(matrices):
                         gpu.state.viewport_set((face % 3) * size, (face // 3) * size, size, size)
@@ -254,15 +266,13 @@ void main() {
             buffer = gpu.types.GPUUniformBuf(gpu.types.Buffer('FLOAT', len(values), values))
             lighting.uniform_block('lightData', buffer)
             lighting.uniform_sampler('shadowAtlas', shadow_texture)
-            self._draw_batches(lighting, view_projection, world_positions=True)
-            if volume is not None:
-                volume.draw_light(buffer, shadow_texture)
+            if light['energy'] > 0.0:
+                self._draw_batches(lighting, view_projection)
+            if volume_rect is not None:
+                volume.draw_light(buffer, shadow_texture, volume_rect)
 
     def view_update(self, context, depsgraph):
-        self._geometry = _scene_geometry(depsgraph, context)
-        self._lights = scene_lights(depsgraph, context)
-        self._ambient, self._fog = _environment_snapshot(context.scene)
-        self._batches.clear()
+        _update_scene(self, depsgraph, context)
 
     def view_draw(self, context, depsgraph):
         self._ambient, self._fog = _environment_snapshot(context.scene)
@@ -294,10 +304,7 @@ void main() {
         view = camera.matrix_world.normalized().inverted()
         background = (0.0, 0.0, 0.0, 0.0) if settings.film_transparent else BACKGROUND
         self.update_stats('Stage Engine', 'Preparing meshes')
-        self._geometry = _scene_geometry(depsgraph)
-        self._lights = scene_lights(depsgraph)
-        self._ambient, self._fog = _environment_snapshot(scene)
-        self._batches.clear()
+        _update_scene(self, depsgraph)
         if self.test_break():
             return
         offscreen = gpu.types.GPUOffScreen(width, height, format='RGBA32F')
@@ -367,6 +374,7 @@ def register():
     safe_register_class(STAGEHAND_RENDER_engine)
     safe_register_class(STAGEHAND_PT_render_environment)
     safe_register_class(STAGEHAND_PT_stage_light)
+    register_tracking()
     # Keep Blender's output, camera and object visibility settings accessible.
     for panel in bpy.types.Panel.__subclasses__():
         engines = getattr(panel, 'COMPAT_ENGINES', None)
@@ -382,6 +390,7 @@ def register():
 
 
 def unregister():
+    unregister_tracking()
     for panel in _compatible_panels:
         panel.COMPAT_ENGINES.discard(ENGINE_ID)
     _compatible_panels.clear()

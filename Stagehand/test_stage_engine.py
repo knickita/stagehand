@@ -6,6 +6,7 @@ from math import exp
 import sys
 from types import SimpleNamespace
 import unittest
+from unittest.mock import patch
 from uuid import uuid4
 
 try:
@@ -283,6 +284,7 @@ class StageEngineTests(unittest.TestCase):
         self.assertEqual(len(meshes[instances[0][0]][1]), 2)
         self.mesh.location.x = 2
         self.mesh.data.vertices[0].co.z = 1
+        self.mesh.data.update()
         update()
         meshes, instances = state._geometry
         self.assertEqual(instances[0][1].translation.x, 2)
@@ -413,6 +415,135 @@ class StageEngineTests(unittest.TestCase):
             self.assertEqual(panel.bl_context, 'render')
         finally:
             bpy.data.scenes.remove(other)
+
+    def test_spot_uses_one_oriented_shadow_projection(self):
+        self.sun.hide_render = True
+        bpy.ops.object.light_add(type='SPOT', location=(1, -2, 3))
+        spot = bpy.context.object
+        spot.rotation_euler = (0.3, -0.5, 0.7)
+        bpy.context.view_layer.update()
+        graph = bpy.context.evaluated_depsgraph_get()
+        cache = self.engine.GeometryCache()
+        cache.update(graph)
+        corners = cache.bounds
+        for angle in (pi / 12, pi / 2, pi * 0.99):
+            spot.data.spot_size = angle
+            bpy.context.view_layer.update()
+            graph = bpy.context.evaluated_depsgraph_get()
+            light = next(light for light in self.engine.scene_lights(graph) if light['kind'] == 2)
+            matrices = self.engine.shadow_matrices(light, corners)
+            self.assertEqual(len(matrices), 1)
+            point = spot.matrix_world @ Vector((0, 0, -1))
+            clip = matrices[0] @ point.to_4d()
+            np.testing.assert_allclose((clip.x / clip.w, clip.y / clip.w), (0, 0), atol=1e-5)
+            self.assertTrue(-1 <= clip.z / clip.w <= 1)
+
+    def test_light_changes_preserve_mesh_arrays_bounds_and_gpu_resources(self):
+        state = SimpleNamespace(_geometry=None, _batches={})
+        bpy.context.view_layer.update()
+        self.engine._update_scene(state, bpy.context.evaluated_depsgraph_get())
+        cache = state._geometry_cache
+        key = next(iter(cache.meshes))
+        mesh = cache.meshes[key]
+        group, bounds = cache.groups[key], cache.bounds
+        batch, buffers = object(), object()
+        state._batches[key] = batch
+        state._gpu_instances[key] = buffers
+        for frame in range(3):
+            self.sun.rotation_euler.y = frame * 0.1
+            self.sun.data.energy = frame + 1
+            self.sun.data.color = (frame / 3, 0.5, 1)
+            bpy.context.view_layer.update()
+            self.engine._update_scene(state, bpy.context.evaluated_depsgraph_get())
+            self.assertIs(cache.meshes[key], mesh)
+            self.assertIs(cache.groups[key], group)
+            self.assertIs(cache.bounds, bounds)
+            self.assertIs(state._batches[key], batch)
+            self.assertIs(state._gpu_instances[key], buffers)
+            self.assertFalse(cache.changed_meshes)
+
+    def test_mesh_edits_invalidate_only_affected_geometry(self):
+        bpy.ops.mesh.primitive_cube_add(size=0.25, location=(1, 0, 0))
+        other = bpy.context.object
+        cache = self.engine.GeometryCache()
+
+        def update():
+            bpy.context.view_layer.update()
+            cache.update(bpy.context.evaluated_depsgraph_get())
+
+        update()
+        plane_key = next(key for key in cache.meshes if key[0] == self.mesh.data.as_pointer())
+        cube_key = next(key for key in cache.meshes if key[0] == other.data.as_pointer())
+        plane, cube = cache.meshes[plane_key], cache.meshes[cube_key]
+        self.mesh.location.x = 0.5
+        update()
+        self.assertIs(cache.meshes[plane_key], plane)
+        self.assertIs(cache.meshes[cube_key], cube)
+        self.mesh.data.vertices[0].co.z = 0.75
+        self.mesh.data.update()
+        update()
+        self.assertIsNot(cache.meshes[plane_key], plane)
+        self.assertIs(cache.meshes[cube_key], cube)
+        self.assertEqual(cache.changed_meshes, {plane_key})
+        self.assertEqual(cache.meshes[plane_key][0][0][2], 0.75)
+        bpy.data.objects.remove(other, do_unlink=True)
+        update()
+        self.assertNotIn(cube_key, cache.meshes)
+
+    def test_gpu_instancing_matches_independent_meshes_across_buffer_chunks(self):
+        self.mesh.scale = (0.04, 0.04, 1)
+        self.mesh.location = (-1.6, -1.5, 0)
+        objects = [self.mesh]
+        for index in range(1, 257):
+            obj = bpy.data.objects.new('Stage instanced plane', self.mesh.data)
+            self.scene.collection.objects.link(obj)
+            obj.scale = (0.04, -0.04 if index % 2 else 0.04, 1)
+            obj.location = (-1.6 + (index % 17) * 0.2, -1.5 + (index // 17) * 0.2, 0)
+            obj.rotation_euler.z = index * 0.03
+            objects.append(obj)
+        from gpu_extras import batch as batch_module
+        original = batch_module.batch_for_shader
+        calls = []
+
+        class CountedBatch:
+            def __init__(self, batch):
+                self.batch = batch
+
+            def draw_instanced(self, shader, *, instance_count):
+                calls.append(instance_count)
+                self.batch.draw_instanced(shader, instance_count=instance_count)
+
+        def counted(*args, **kwargs):
+            return CountedBatch(original(*args, **kwargs))
+
+        with patch.object(batch_module, 'batch_for_shader', side_effect=counted):
+            instanced = self.render_pixels()
+        # Three chunks per pass: initial depth/ambient, Sun shadow, Sun lighting.
+        self.assertEqual(calls, [128, 128, 1] * 3)
+        for obj in objects[1:]:
+            obj.data = obj.data.copy()
+        independent = self.render_pixels()
+        np.testing.assert_allclose(instanced, independent, atol=1e-5)
+
+    def test_volume_screen_bounds_cull_empty_regions_without_changing_beams(self):
+        light = self._volume_spot()
+        self.scene.camera.data.type = 'PERSP'
+        self.scene.stage_engine.fog_density = 0.03
+        baseline = self.render_pixels()
+        from Stagehand import StageVolume
+        with patch.object(StageVolume.VolumePass, 'light_rect', return_value=(0, 0, 1, 1)):
+            full_screen = self.render_pixels()
+        np.testing.assert_allclose(baseline, full_screen, atol=1e-5)
+        light.location.x = 1000
+        light.rotation_euler.y = -pi / 2
+        bpy.context.view_layer.update()
+        graph = bpy.context.evaluated_depsgraph_get()
+        data = next(light for light in self.engine.scene_lights(graph) if light['kind'] == 2)
+        camera = self.scene.camera.evaluated_get(graph)
+        projection = camera.calc_matrix_camera(graph, x=64, y=64)
+        view = camera.matrix_world.normalized().inverted()
+        rect = StageVolume.spot_screen_rect(data, projection @ view, [camera.location], (32, 32))
+        self.assertIsNone(rect)
 
 
 if __name__ == '__main__':

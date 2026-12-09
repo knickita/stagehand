@@ -1,6 +1,8 @@
 """Depth-limited single scattering in homogeneous fog for Stage Engine."""
 
 import numpy as np
+from math import ceil, floor, pi, tan
+from mathutils import Vector
 
 from .StageLighting import LIGHT_ATTENUATION, LIGHT_BLOCK
 
@@ -16,8 +18,8 @@ struct StageVolumeView {
 
 FULLSCREEN_VERTEX = '''
 void main() {
-    screenUV = position * 0.5 + 0.5;
-    gl_Position = vec4(position, 0.0, 1.0);
+    screenUV = mix(screenRect.xy, screenRect.zw, position * 0.5 + 0.5);
+    gl_Position = vec4(screenUV * 2.0 - 1.0, 0.0, 1.0);
 }
 '''
 
@@ -43,7 +45,7 @@ VOLUME_SHADOW = '''
 float volumeShadow(vec3 position) {
     if (lightData.parameters.y < 0.5) return 1.0;
     int face = 0;
-    if (lightData.positionType.w > 0.5) {
+    if (lightData.positionType.w == 1.0 || lightData.positionType.w == 3.0) {
         vec3 delta = position - lightData.positionType.xyz;
         vec3 magnitude = abs(delta);
         if (magnitude.x >= magnitude.y && magnitude.x >= magnitude.z)
@@ -66,11 +68,80 @@ float volumeShadow(vec3 position) {
 }
 '''
 
-VOLUME_FRAGMENT = VIEW_FUNCTIONS + LIGHT_ATTENUATION + VOLUME_SHADOW + '''
+BEAM_INTERVAL = '''
+bool beamInterval(vec3 origin, vec3 ray, inout float lower, inout float upper) {
+    if (lightData.positionType.w != 2.0) return true;
+    vec3 offset = origin - lightData.positionType.xyz;
+    vec3 axis = lightData.directionEnergy.xyz;
+    float axialOrigin = dot(offset, axis);
+    float axialRay = dot(ray, axis);
+    // Clip the back half of the double cone first.
+    if (abs(axialRay) < 1e-7) {
+        if (axialOrigin < 0.0) return false;
+    } else if (axialRay > 0.0) {
+        lower = max(lower, -axialOrigin / axialRay);
+    } else {
+        upper = min(upper, -axialOrigin / axialRay);
+    }
+    if (upper <= lower) return false;
+    float cosineSquared = lightData.colorOuter.w * lightData.colorOuter.w;
+    float a = axialRay * axialRay - cosineSquared;
+    float b = 2.0 * (axialOrigin * axialRay - cosineSquared * dot(offset, ray));
+    float c = axialOrigin * axialOrigin - cosineSquared * dot(offset, offset);
+    if (abs(a) < 1e-7) {
+        if (abs(b) < 1e-7) {
+            if (c < 0.0) return false;
+        } else if (b > 0.0) {
+            lower = max(lower, -c / b);
+        } else {
+            upper = min(upper, -c / b);
+        }
+    } else {
+        float discriminant = b * b - 4.0 * a * c;
+        if (discriminant < 0.0) {
+            if (a < 0.0) return false;
+        } else {
+            float root = sqrt(max(discriminant, 0.0));
+            // Stable quadratic roots, including rays starting on the cone.
+            float q = -0.5 * (b + (b >= 0.0 ? root : -root));
+            float first = abs(q) > 1e-12 ? q / a : -b / (2.0 * a);
+            float second = abs(q) > 1e-12 ? c / q : first;
+            float lowRoot = min(first, second);
+            float highRoot = max(first, second);
+            if (a < 0.0) {
+                lower = max(lower, lowRoot);
+                upper = min(upper, highRoot);
+            } else if (axialRay > 0.0) {
+                lower = max(lower, highRoot);
+            } else {
+                upper = min(upper, lowRoot);
+            }
+        }
+    }
+    float cutoff = lightData.parameters.w;
+    if (cutoff > 0.0) {
+        float centre = -dot(offset, ray);
+        float discriminant = centre * centre - dot(offset, offset) + cutoff * cutoff;
+        if (discriminant < 0.0) return false;
+        float radius = sqrt(discriminant);
+        lower = max(lower, centre - radius);
+        upper = min(upper, centre + radius);
+    }
+    return upper > lower;
+}
+'''
+
+VOLUME_FRAGMENT = VIEW_FUNCTIONS + LIGHT_ATTENUATION + VOLUME_SHADOW + BEAM_INTERVAL + '''
 void main() {
     vec3 origin, direction;
     float distance;
     cameraRay(origin, direction, distance);
+    float lower = 0.0;
+    float upper = distance;
+    if (!beamInterval(origin, direction, lower, upper)) {
+        color = vec4(0.0);
+        return;
+    }
     const int steps = 64;
     float density = volumeView.fog.x;
     // Equiangular sampling concentrates local-light samples near the emitter,
@@ -78,17 +149,17 @@ void main() {
     vec3 lightDelta = lightData.positionType.xyz - origin;
     float closest = dot(lightDelta, direction);
     float perpendicular = max(length(lightDelta - closest * direction), 0.1);
-    float angleStart = atan(-closest / perpendicular);
-    float angleEnd = atan((distance - closest) / perpendicular);
+    float angleStart = atan((lower - closest) / perpendicular);
+    float angleEnd = atan((upper - closest) / perpendicular);
     vec3 scattered = vec3(0.0);
     for (int index = 0; index < steps; ++index) {
-        float start = distance * float(index) / float(steps);
-        float end = distance * float(index + 1) / float(steps);
+        float start = mix(lower, upper, float(index) / float(steps));
+        float end = mix(lower, upper, float(index + 1) / float(steps));
         if (lightData.positionType.w > 0.5) {
             start = clamp(closest + perpendicular * tan(mix(angleStart, angleEnd,
-                float(index) / float(steps))), 0.0, distance);
+                float(index) / float(steps))), lower, upper);
             end = clamp(closest + perpendicular * tan(mix(angleStart, angleEnd,
-                float(index + 1) / float(steps))), 0.0, distance);
+                float(index + 1) / float(steps))), lower, upper);
         }
         float travelled = (start + end) * 0.5;
         float stepOpacity = 1.0 - exp(-density * (end - start));
@@ -131,6 +202,7 @@ def create_shaders():
         interface.smooth('VEC2', 'screenUV')
         result = gpu.types.GPUShaderCreateInfo()
         result.vertex_in(0, 'VEC2', 'position')
+        result.push_constant('VEC4', 'screenRect')
         result.vertex_out(interface)
         result.fragment_out(0, 'VEC4', 'color')
         result.typedef_source(VIEW_BLOCK + LIGHT_BLOCK)
@@ -151,8 +223,8 @@ def create_shaders():
     composite.fragment_source(COMPOSITE_FRAGMENT)
     composite_shader = gpu.shader.create_from_info(composite)
     batch = batch_for_shader(volume_shader, 'TRIS', {
-        'position': ((-1, -1), (3, -1), (-1, 3)),
-    })
+        'position': ((-1, -1), (1, -1), (1, 1), (-1, 1)),
+    }, indices=((0, 1, 2), (0, 2, 3)))
     return volume_shader, composite_shader, batch
 
 
@@ -163,6 +235,7 @@ class VolumePass:
         import gpu
 
         self.shaders = shaders
+        self.view_projection = view_projection.copy()
         self.width, self.height = width, height
         self.volume_size = max(1, width // 2), max(1, height // 2)
         self.color = gpu.types.GPUTexture((width, height), format='RGBA32F')
@@ -176,6 +249,11 @@ class VolumePass:
             gpu.state.active_framebuffer_get().clear(color=(0, 0, 0, 0))
         eye = view.inverted().translation
         self.eye = eye
+        inverse = view_projection.inverted()
+        self.origins = []
+        for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
+            point = inverse @ Vector((x, y, -1, 1))
+            self.origins.append(eye if perspective else point.xyz / point.w)
         values = list(np.array(view_projection.inverted()).T.ravel())
         values.extend((*eye, float(perspective)))
         # Bound the homogeneous medium to 100 scene units along the camera ray.
@@ -184,7 +262,14 @@ class VolumePass:
         values = np.array(values, dtype=np.float32)
         self.uniforms = gpu.types.GPUUniformBuf(gpu.types.Buffer('FLOAT', len(values), values))
 
-    def draw_light(self, light_buffer, shadow_texture):
+    def light_rect(self, light):
+        if light['volume_energy'] <= 0.0:
+            return None
+        if light['kind'] != 2:
+            return (0.0, 0.0, 1.0, 1.0)
+        return spot_screen_rect(light, self.view_projection, self.origins, self.volume_size)
+
+    def draw_light(self, light_buffer, shadow_texture, rect):
         import gpu
 
         shader, _, batch = self.shaders
@@ -194,6 +279,7 @@ class VolumePass:
             gpu.state.depth_mask_set(False)
             gpu.state.blend_set('ADDITIVE_PREMULT')
             shader.bind()
+            shader.uniform_float('screenRect', rect)
             shader.uniform_block('volumeView', self.uniforms)
             shader.uniform_block('lightData', light_buffer)
             shader.uniform_sampler('sceneDepth', self.depth)
@@ -208,8 +294,42 @@ class VolumePass:
         gpu.state.depth_mask_set(True)
         gpu.state.blend_set('NONE')
         shader.bind()
+        shader.uniform_float('screenRect', (0, 0, 1, 1))
         shader.uniform_block('volumeView', self.uniforms)
         shader.uniform_sampler('sceneDepth', self.depth)
         shader.uniform_sampler('sceneColor', self.color)
         shader.uniform_sampler('volumeColor', self.scattering)
         batch.draw(shader)
+
+
+def spot_screen_rect(light, view_projection, origins, resolution):
+    """Conservative projection of the finite beam's enclosing square pyramid.
+
+    Beams crossing the camera plane fall back to the full screen; per-ray cone
+    clipping still applies and prevents missing near-camera/behind-camera beams.
+    """
+    position = light['matrix'].translation
+    distance = max((origin - position).length for origin in origins) + 100.0
+    if light['cutoff'] > 0.0:
+        distance = min(distance, light['cutoff'])
+    half_angle = min(light['spot_angle'] * 0.5, pi * 0.5 - 1e-6)
+    radius = distance * tan(half_angle)
+    points = [position]
+    points.extend(light['matrix'] @ Vector((x * radius, y * radius, -distance))
+                  for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1)))
+    clip = [view_projection @ point.to_4d() for point in points]
+    for axis in range(2):
+        if all(point[axis] < -point.w for point in clip) or all(point[axis] > point.w for point in clip):
+            return None
+    if any(point.w <= 1e-5 for point in clip):
+        return (0.0, 0.0, 1.0, 1.0)
+    projected = [(point.x / point.w * 0.5 + 0.5, point.y / point.w * 0.5 + 0.5) for point in clip]
+    width, height = resolution
+    # Include the bilinear reconstruction footprint at the beam boundary.
+    left = max(0, floor(min(point[0] for point in projected) * width) - 2)
+    right = min(width, ceil(max(point[0] for point in projected) * width) + 2)
+    bottom = max(0, floor(min(point[1] for point in projected) * height) - 2)
+    top = min(height, ceil(max(point[1] for point in projected) * height) + 2)
+    if left >= right or bottom >= top:
+        return None
+    return left / width, bottom / height, right / width, top / height
