@@ -38,8 +38,12 @@ PowerManagement = _load_submodule("PowerManagement")
 PowerPdf = _load_submodule("PowerPdf")
 RentmanExport = _load_submodule("RentmanExport")
 SnapLogics = _load_submodule("SnapLogics")
+StageLighting = _load_submodule("StageLighting")
+StageVolume = _load_submodule("StageVolume")
+StageEngine = _load_submodule("StageEngine")
 
 classes = (    
+    StageEngine,
     AddStagehandObject,
     ProjectDatabase,
     Connections,
