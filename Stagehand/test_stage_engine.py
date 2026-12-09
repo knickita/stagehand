@@ -6,7 +6,7 @@ from math import exp
 import sys
 from types import SimpleNamespace
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 from uuid import uuid4
 
 try:
@@ -599,6 +599,111 @@ class StageEngineTests(unittest.TestCase):
         self.assertGreater(float(captures[0][32, 20, 0]), 0.6)
         self.assertLess(float(captures[1][32, 20, 0]), 0.05)
         self.assertGreater(float(captures[1][32, 44, 0]), 0.6)
+
+    def test_light_buffer_pool_updates_changed_values_without_reallocation(self):
+        import gpu
+
+        state = SimpleNamespace(_light_buffers=[])
+        ensure = self.engine.STAGEHAND_RENDER_engine._ensure_light_buffer
+        created = []
+
+        def allocate(data):
+            buffer = SimpleNamespace(update=MagicMock())
+            created.append(buffer)
+            return buffer
+
+        values = np.ones(116, dtype=np.float32)
+        with patch.object(gpu.types, 'GPUUniformBuf', side_effect=allocate):
+            first = ensure(state, 0, values)
+            self.assertIs(ensure(state, 0, values.copy()), first)
+            first.update.assert_not_called()
+            self.assertIs(ensure(state, 0, values * 2), first)
+            self.assertEqual(first.update.call_count, 1)
+            fourth = ensure(state, 3, values)
+            self.assertIsNot(fourth, first)
+            self.assertIsNone(state._light_buffers[1])
+            self.assertIsNone(state._light_buffers[2])
+            self.assertIs(ensure(state, 0, values), first)
+            self.assertIs(ensure(state, 3, values), fourth)
+            self.assertEqual(len(created), 2)
+            self.assertEqual(first.update.call_count, 2)
+            self.assertIsNot(ensure(state, 0, np.zeros(120, dtype=np.float32)), first)
+            self.assertEqual(len(created), 3)
+
+    def test_volume_textures_and_view_buffer_are_retained_until_resize(self):
+        import gpu
+
+        state = SimpleNamespace(_volume_pass=None, _ambient=(0, 0, 0), _fog=0.03,
+                                _volume_shaders=(None, None, None))
+        ensure = self.engine.STAGEHAND_RENDER_engine._ensure_volume_pass
+        with patch.object(gpu.types, 'GPUTexture', side_effect=lambda *a, **k: MagicMock()) as textures, \
+             patch.object(gpu.types, 'GPUFrameBuffer', side_effect=lambda **k: MagicMock()) as frames, \
+             patch.object(gpu.types, 'GPUUniformBuf', side_effect=lambda data: MagicMock()) as buffers, \
+             patch.object(gpu.state, 'active_framebuffer_get'), \
+             patch.object(gpu.state, 'viewport_set'):
+            identity = Matrix.Identity(4)
+            initial = ensure(state, 64, 64, identity, identity, False)
+            uniform = initial.uniforms
+            same = ensure(state, 64, 64, identity, identity, False)
+            self.assertIs(same, initial)
+            self.assertIs(same.uniforms, uniform)
+            uniform.update.assert_not_called()
+            state._fog = 0.07
+            updated = ensure(state, 64, 64, identity, Matrix.Translation((1, 0, 0)), True)
+            self.assertIs(updated, initial)
+            self.assertIs(updated.uniforms, uniform)
+            self.assertEqual(uniform.update.call_count, 1)
+            self.assertEqual(textures.call_count, 3)
+            self.assertEqual(frames.call_count, 2)
+            self.assertEqual(buffers.call_count, 1)
+            resized = ensure(state, 96, 64, identity, identity, False)
+            self.assertIsNot(resized, initial)
+            self.assertEqual(resized.volume_size, (48, 32))
+            self.assertEqual(textures.call_count, 6)
+            self.assertEqual(frames.call_count, 4)
+            self.assertEqual(buffers.call_count, 2)
+
+    def test_volume_redraws_reuse_resources_without_stale_light_or_fog(self):
+        self._volume_spot()
+        self.scene.stage_engine.fog_density = 0.03
+        render_type = self.engine.STAGEHAND_RENDER_engine
+        original = render_type._draw_geometry
+        captures, resources, light_buffers = [], [], []
+
+        def redraw(engine, projection, background, view=None, perspective=True):
+            import gpu
+
+            light = engine._lights[0]
+            frames = ((64, 0.03, (0, 1, 0)), (64, 0, (0, 1, 0)),
+                      (64, 0.03, (1, 0, 0)), (64, 0.03, None),
+                      (32, 0.03, (1, 0, 0)), (32, 0.03, (0, 1, 0)))
+            for size, density, color in frames:
+                engine._fog = density
+                engine._lights = [] if color is None else [dict(light, color=np.array(color, dtype=np.float32))]
+                gpu.state.viewport_set(0, 0, size, size)
+                original(engine, projection, background, view, perspective)
+                volume = engine._volume_pass
+                resources.append(tuple(id(value) for value in (
+                    volume, volume.color, volume.depth, volume.scattering,
+                    volume.surface, volume.volume, volume.uniforms)))
+                light_buffers.append(id(engine._light_buffers[0].buffer))
+                buffer = gpu.state.active_framebuffer_get().read_color(0, 0, size, size, 4, 0, 'FLOAT')
+                buffer.dimensions = size * size * 4
+                captures.append(np.array(buffer, dtype=np.float32).reshape(size, size, 4))
+
+        with patch.object(render_type, '_draw_geometry', redraw):
+            self.render_pixels()
+        self.assertEqual(len(captures), 6)
+        self.assertTrue(all(resource == resources[0] for resource in resources[:4]))
+        self.assertNotEqual(resources[4], resources[0])
+        self.assertEqual(resources[4], resources[5])
+        self.assertEqual(len(set(light_buffers)), 1)
+        for index, color in ((0, 1), (2, 0), (4, 0), (5, 1)):
+            image = captures[index]
+            sample = image[image.shape[0] // 2, int(image.shape[1] * 0.7)]
+            self.assertGreater(float(sample[color] - sample[2]), 0.001)
+        for index in (1, 3):
+            np.testing.assert_allclose(captures[index][..., 0], captures[index][..., 1], atol=1e-5)
 
 
 if __name__ == '__main__':

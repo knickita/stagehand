@@ -14,6 +14,28 @@ SHADOW_SIZE = 512
 CUBE_DIRECTIONS = ((1, 0, 0), (-1, 0, 0), (0, 1, 0),
                    (0, -1, 0), (0, 0, 1), (0, 0, -1))
 
+class CachedUniformBuffer:
+    """Keep GPU storage and upload only changed values of the same layout."""
+
+    def __init__(self):
+        self.buffer = None
+        self.values = None
+
+    def update(self, values):
+        import gpu
+
+        values = np.asarray(values, dtype=np.float32).ravel()
+        if self.values is not None and np.array_equal(self.values, values):
+            return self.buffer
+        data = gpu.types.Buffer('FLOAT', len(values), values)
+        if self.buffer is None or self.values.size != values.size:
+            self.buffer = gpu.types.GPUUniformBuf(data)
+        else:
+            self.buffer.update(data)
+        self.values = values.copy()
+        return self.buffer
+
+
 LIGHT_BLOCK = '''
 struct StageLight {
     mat4 shadowMatrix[6];

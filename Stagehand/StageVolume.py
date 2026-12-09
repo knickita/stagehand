@@ -4,7 +4,7 @@ import numpy as np
 from math import ceil, floor, pi, tan
 from mathutils import Vector
 
-from .StageLighting import LIGHT_ATTENUATION, LIGHT_BLOCK
+from .StageLighting import CachedUniformBuffer, LIGHT_ATTENUATION, LIGHT_BLOCK
 
 
 VIEW_BLOCK = '''
@@ -229,13 +229,12 @@ def create_shaders():
 
 
 class VolumePass:
-    """Transient buffers; the caller owns the GPU state and target framebuffer."""
+    """Reusable attachments and camera buffer owned by one render-engine instance."""
 
     def __init__(self, width, height, view_projection, view, perspective, ambient, density, shaders):
         import gpu
 
         self.shaders = shaders
-        self.view_projection = view_projection.copy()
         self.width, self.height = width, height
         self.volume_size = max(1, width // 2), max(1, height // 2)
         self.color = gpu.types.GPUTexture((width, height), format='RGBA32F')
@@ -244,6 +243,14 @@ class VolumePass:
         self.scattering = gpu.types.GPUTexture(self.volume_size, format='RGBA32F')
         self.scattering.filter_mode(True)
         self.volume = gpu.types.GPUFrameBuffer(color_slots=(self.scattering,))
+        self._view_buffer = CachedUniformBuffer()
+        self.begin(view_projection, view, perspective, ambient, density)
+
+    def begin(self, view_projection, view, perspective, ambient, density):
+        import gpu
+
+        self.view_projection = view_projection.copy()
+        # Clear every frame, including frames with no contributing lights.
         with self.volume.bind():
             gpu.state.viewport_set(0, 0, *self.volume_size)
             gpu.state.active_framebuffer_get().clear(color=(0, 0, 0, 0))
@@ -254,13 +261,13 @@ class VolumePass:
         for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1)):
             point = inverse @ Vector((x, y, -1, 1))
             self.origins.append(eye if perspective else point.xyz / point.w)
-        values = list(np.array(view_projection.inverted()).T.ravel())
+        values = list(np.array(inverse).T.ravel())
         values.extend((*eye, float(perspective)))
         # Bound the homogeneous medium to 100 scene units along the camera ray.
         values.extend((density, 100.0, 0.0, 0.0))
         values.extend((*ambient, 0.0))
         values = np.array(values, dtype=np.float32)
-        self.uniforms = gpu.types.GPUUniformBuf(gpu.types.Buffer('FLOAT', len(values), values))
+        self.uniforms = self._view_buffer.update(values)
 
     def light_rect(self, light):
         if light['volume_energy'] <= 0.0:

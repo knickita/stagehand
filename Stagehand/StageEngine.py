@@ -8,7 +8,7 @@ from .RegistrationUtils import (
     safe_define_property, safe_register_class, safe_remove_property, safe_unregister_class,
 )
 from .StageLighting import (
-    LIGHT_BLOCK, LIGHT_FRAGMENT, SHADOW_SIZE, light_uniforms,
+    CachedUniformBuffer, LIGHT_BLOCK, LIGHT_FRAGMENT, SHADOW_SIZE, light_uniforms,
     scene_lights, shadow_matrices,
 )
 from .StageVolume import VolumePass, create_shaders as create_volume_shaders
@@ -133,6 +133,32 @@ class STAGEHAND_RENDER_engine(bpy.types.RenderEngine):
         self._geometry_cache = GeometryCache()
         self._gpu_instances = {}
         self._shadow_atlas = None
+        self._volume_pass = None
+        self._light_buffers = []
+
+    def _ensure_volume_pass(self, width, height, projection, view, perspective):
+        cached = self._volume_pass
+        if cached is None or (cached.width, cached.height) != (width, height):
+            cached = VolumePass(width, height, projection, view, perspective,
+                                self._ambient, self._fog, self._volume_shaders)
+            self._volume_pass = cached
+        else:
+            cached.shaders = self._volume_shaders
+            cached.begin(projection, view, perspective, self._ambient, self._fog)
+        return cached
+
+    def _ensure_light_buffer(self, index, values):
+        # Separate slots keep each queued light draw's data independent. Retain
+        # peak capacity when lights are disabled/removed, and reuse vacated slots.
+        if index >= len(self._light_buffers):
+            self._light_buffers.extend([None] * (index + 1 - len(self._light_buffers)))
+        cached = self._light_buffers[index]
+        if cached is None:
+            cached = CachedUniformBuffer()
+            buffer = cached.update(values)
+            self._light_buffers[index] = cached
+            return buffer
+        return cached.update(values)
 
     def _ensure_shadow_atlas(self, tile_size, cube):
         cached = self._shadow_atlas
@@ -228,10 +254,9 @@ void main() {
             if self._fog > 0.0:
                 if self._volume_shaders is None:
                     self._volume_shaders = create_volume_shaders()
-                volume = VolumePass(
+                volume = self._ensure_volume_pass(
                     old_viewport[2], old_viewport[3], view_projection,
                     view if view is not None else Matrix.Identity(4), perspective,
-                    self._ambient, self._fog, self._volume_shaders,
                 )
                 with volume.surface.bind():
                     gpu.state.viewport_set(0, 0, old_viewport[2], old_viewport[3])
@@ -267,7 +292,7 @@ void main() {
         atlas = self._ensure_shadow_atlas(size, cube)
         size, atlas_size = atlas.tile_size, atlas.size
         shadow_texture, shadow = atlas.color, atlas.framebuffer
-        for light in self._lights:
+        for index, light in enumerate(self._lights):
             volume_rect = volume.light_rect(light) if volume is not None else None
             if light['energy'] <= 0.0 and volume_rect is None:
                 continue
@@ -293,7 +318,7 @@ void main() {
             lighting = self._light_shader
             lighting.bind()
             values = light_uniforms(light, matrices)
-            buffer = gpu.types.GPUUniformBuf(gpu.types.Buffer('FLOAT', len(values), values))
+            buffer = self._ensure_light_buffer(index, values)
             lighting.uniform_block('lightData', buffer)
             lighting.uniform_sampler('shadowAtlas', shadow_texture)
             if light['energy'] > 0.0:
@@ -355,6 +380,11 @@ void main() {
             self.end_result(result)
             self.update_progress(1.0)
         finally:
+            # Blender may destroy a final-render GPU context after this callback.
+            # Release this job's cached resources while that context is current;
+            # viewport instances retain theirs across successive redraws.
+            self._volume_pass = None
+            self._light_buffers.clear()
             offscreen.free()
             gpu.state.viewport_set(*old_viewport)
 
