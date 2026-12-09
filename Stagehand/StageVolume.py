@@ -142,7 +142,7 @@ void main() {
         color = vec4(0.0);
         return;
     }
-    const int steps = 64;
+    int steps = max(1, int(volumeView.fog.z));
     float density = volumeView.fog.x;
     // Equiangular sampling concentrates local-light samples near the emitter,
     // so narrow stage beams do not disappear between uniform camera-ray steps.
@@ -231,12 +231,14 @@ def create_shaders():
 class VolumePass:
     """Reusable attachments and camera buffer owned by one render-engine instance."""
 
-    def __init__(self, width, height, view_projection, view, perspective, ambient, density, shaders):
+    def __init__(self, width, height, view_projection, view, perspective, ambient, density, shaders,
+                 samples=64, resolution=50):
         import gpu
 
         self.shaders = shaders
         self.width, self.height = width, height
-        self.volume_size = max(1, width // 2), max(1, height // 2)
+        self.resolution = resolution
+        self.volume_size = max(1, width * resolution // 100), max(1, height * resolution // 100)
         self.color = gpu.types.GPUTexture((width, height), format='RGBA32F')
         self.depth = gpu.types.GPUTexture((width, height), format='DEPTH_COMPONENT32F')
         self.surface = gpu.types.GPUFrameBuffer(depth_slot=self.depth, color_slots=(self.color,))
@@ -244,9 +246,9 @@ class VolumePass:
         self.scattering.filter_mode(True)
         self.volume = gpu.types.GPUFrameBuffer(color_slots=(self.scattering,))
         self._view_buffer = CachedUniformBuffer()
-        self.begin(view_projection, view, perspective, ambient, density)
+        self.begin(view_projection, view, perspective, ambient, density, samples=samples)
 
-    def begin(self, view_projection, view, perspective, ambient, density):
+    def begin(self, view_projection, view, perspective, ambient, density, samples=64):
         import gpu
 
         self.view_projection = view_projection.copy()
@@ -264,7 +266,7 @@ class VolumePass:
         values = list(np.array(inverse).T.ravel())
         values.extend((*eye, float(perspective)))
         # Bound the homogeneous medium to 100 scene units along the camera ray.
-        values.extend((density, 100.0, 0.0, 0.0))
+        values.extend((density, 100.0, float(samples), 0.0))
         values.extend((*ambient, 0.0))
         values = np.array(values, dtype=np.float32)
         self.uniforms = self._view_buffer.update(values)

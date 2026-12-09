@@ -54,6 +54,16 @@ class STAGEHAND_PG_engine_settings(bpy.types.PropertyGroup):
         default=0.0, precision=3, step=1, update=_environment_updated,
         description='Densità della nebbia che rende visibili i fasci di luce; 0 disattiva la nebbia',
     )
+    volume_samples: bpy.props.IntProperty(
+        name='Campioni per raggio', min=1, max=1024, soft_max=256, default=64,
+        update=_environment_updated,
+        description='Campioni lungo ogni raggio per ogni luce: più campioni migliorano il dettaglio delle ombre volumetriche',
+    )
+    volume_resolution: bpy.props.IntProperty(
+        name='Risoluzione raggi', subtype='PERCENTAGE', min=1, max=100, default=50,
+        update=_environment_updated,
+        description='Percentuale della larghezza e altezza del render usata per i raggi volumetrici: 50% genera un quarto dei raggi, 100% la risoluzione piena',
+    )
 
 
 class STAGEHAND_PT_render_environment(bpy.types.Panel):
@@ -75,6 +85,8 @@ class STAGEHAND_PT_render_environment(bpy.types.Panel):
         layout.prop(settings, 'ambient_intensity')
         layout.separator()
         layout.prop(settings, 'fog_density')
+        layout.prop(settings, 'volume_samples')
+        layout.prop(settings, 'volume_resolution')
 
 
 def _scene_geometry(depsgraph, context=None):
@@ -97,6 +109,8 @@ def _update_scene(engine, depsgraph, context=None):
     engine._lights = scene_lights(depsgraph, context)
     scene = context.scene if context is not None else depsgraph.scene_eval
     engine._ambient, engine._fog = _environment_snapshot(scene)
+    engine._volume_samples = scene.stage_engine.volume_samples
+    engine._volume_resolution = scene.stage_engine.volume_resolution
 
 
 class _ShadowAtlas:
@@ -129,6 +143,8 @@ class STAGEHAND_RENDER_engine(bpy.types.RenderEngine):
         self._lights = []
         self._ambient = (0.0, 0.0, 0.0)
         self._fog = 0.0
+        self._volume_samples = 64
+        self._volume_resolution = 50
         self._volume_shaders = None
         self._geometry_cache = GeometryCache()
         self._gpu_instances = {}
@@ -138,13 +154,15 @@ class STAGEHAND_RENDER_engine(bpy.types.RenderEngine):
 
     def _ensure_volume_pass(self, width, height, projection, view, perspective):
         cached = self._volume_pass
-        if cached is None or (cached.width, cached.height) != (width, height):
+        if cached is None or (cached.width, cached.height, cached.resolution) != (width, height, self._volume_resolution):
             cached = VolumePass(width, height, projection, view, perspective,
-                                self._ambient, self._fog, self._volume_shaders)
+                                self._ambient, self._fog, self._volume_shaders,
+                                samples=self._volume_samples, resolution=self._volume_resolution)
             self._volume_pass = cached
         else:
             cached.shaders = self._volume_shaders
-            cached.begin(projection, view, perspective, self._ambient, self._fog)
+            cached.begin(projection, view, perspective, self._ambient, self._fog,
+                         samples=self._volume_samples)
         return cached
 
     def _ensure_light_buffer(self, index, values):
@@ -331,6 +349,8 @@ void main() {
 
     def view_draw(self, context, depsgraph):
         self._ambient, self._fog = _environment_snapshot(context.scene)
+        self._volume_samples = context.scene.stage_engine.volume_samples
+        self._volume_resolution = context.scene.stage_engine.volume_resolution
         self._draw_geometry(
             context.region_data.perspective_matrix, BACKGROUND,
             context.region_data.view_matrix, context.region_data.is_perspective,

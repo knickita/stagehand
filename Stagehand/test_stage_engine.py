@@ -42,6 +42,8 @@ class StageEngineTests(unittest.TestCase):
         self.scene.stage_engine.ambient_color = (1, 1, 1)
         self.scene.stage_engine.ambient_intensity = 0
         self.scene.stage_engine.fog_density = 0
+        self.scene.stage_engine.volume_samples = 64
+        self.scene.stage_engine.volume_resolution = 50
         settings = self.scene.render
         settings.resolution_x = settings.resolution_y = 64
         settings.resolution_percentage = 100
@@ -304,9 +306,13 @@ class StageEngineTests(unittest.TestCase):
         self.scene.stage_engine.ambient_color = (1, 0.5, 0.25)
         self.scene.stage_engine.ambient_intensity = 0.4
         self.scene.stage_engine.fog_density = 0.03
+        self.scene.stage_engine.volume_samples = 96
+        self.scene.stage_engine.volume_resolution = 75
         update()
         np.testing.assert_allclose(state._ambient, (0.4, 0.2, 0.1))
         self.assertAlmostEqual(state._fog, 0.03)
+        self.assertEqual(state._volume_samples, 96)
+        self.assertEqual(state._volume_resolution, 75)
 
     def test_ambient_color_and_intensity_without_lights(self):
         self.sun.hide_render = True
@@ -405,10 +411,14 @@ class StageEngineTests(unittest.TestCase):
         settings = self.scene.stage_engine
         settings.ambient_intensity = 0.3
         settings.fog_density = 0.04
+        settings.volume_samples = 128
+        settings.volume_resolution = 100
         other = bpy.data.scenes.new('Stage settings isolation')
         try:
             self.assertEqual(other.stage_engine.ambient_intensity, 0)
             self.assertEqual(other.stage_engine.fog_density, 0)
+            self.assertEqual(other.stage_engine.volume_samples, 64)
+            self.assertEqual(other.stage_engine.volume_resolution, 50)
             panel = self.engine.STAGEHAND_PT_render_environment
             self.assertTrue(panel.poll(SimpleNamespace(engine=self.engine.ENGINE_ID)))
             self.assertFalse(panel.poll(SimpleNamespace(engine='BLENDER_WORKBENCH')))
@@ -634,6 +644,7 @@ class StageEngineTests(unittest.TestCase):
         import gpu
 
         state = SimpleNamespace(_volume_pass=None, _ambient=(0, 0, 0), _fog=0.03,
+                                _volume_samples=64, _volume_resolution=50,
                                 _volume_shaders=(None, None, None))
         ensure = self.engine.STAGEHAND_RENDER_engine._ensure_volume_pass
         with patch.object(gpu.types, 'GPUTexture', side_effect=lambda *a, **k: MagicMock()) as textures, \
@@ -662,6 +673,43 @@ class StageEngineTests(unittest.TestCase):
             self.assertEqual(textures.call_count, 6)
             self.assertEqual(frames.call_count, 4)
             self.assertEqual(buffers.call_count, 2)
+            state._volume_samples = 128
+            sampled = ensure(state, 96, 64, identity, identity, False)
+            self.assertIs(sampled, resized)
+            self.assertEqual(sampled._view_buffer.values[22], 128)
+            self.assertEqual(textures.call_count, 6)
+            state._volume_resolution = 25
+            quarter = ensure(state, 96, 64, identity, identity, False)
+            self.assertIsNot(quarter, resized)
+            self.assertEqual(quarter.volume_size, (24, 16))
+            self.assertEqual(textures.call_count, 9)
+            self.assertEqual(frames.call_count, 6)
+
+    def test_volume_sampling_controls_preserve_uniform_fog_brightness(self):
+        self.mesh.hide_render = True
+        self.scene.render.film_transparent = True
+        self.sun.data.diffuse_factor = 0
+        self.sun.data.color = (0.25, 0.5, 1)
+        self.scene.stage_engine.fog_density = 0.03
+        opacity = 1 - exp(-0.03 * 100)
+        expected = (*tuple(np.array((0.25, 0.5, 1)) * 0.25 * opacity), opacity)
+        for samples, resolution in ((1, 1), (32, 25), (64, 50), (256, 100)):
+            with self.subTest(samples=samples, resolution=resolution):
+                self.scene.stage_engine.volume_samples = samples
+                self.scene.stage_engine.volume_resolution = resolution
+                np.testing.assert_allclose(self.render_pixels()[32, 32], expected, atol=1e-5)
+
+    def test_volume_sample_count_changes_nonuniform_light_integration(self):
+        self._volume_spot()
+        self.scene.stage_engine.fog_density = 0.03
+        self.scene.stage_engine.volume_resolution = 100
+        self.scene.stage_engine.volume_samples = 1
+        coarse = self.render_pixels()
+        self.scene.stage_engine.volume_samples = 256
+        detailed = self.render_pixels()
+        self.assertTrue(np.isfinite(detailed).all())
+        self.assertGreater(float(np.abs(coarse[..., 1] - detailed[..., 1]).max()), 1e-5)
+        self.assertGreater(float(detailed[32, 44, 1] - detailed[32, 44, 0]), 0.001)
 
     def test_volume_redraws_reuse_resources_without_stale_light_or_fog(self):
         self._volume_spot()
