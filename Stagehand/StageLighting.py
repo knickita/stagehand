@@ -4,7 +4,7 @@ Area lights currently use their centre as a single emitter (hard shadows).
 World lighting, light node trees and indirect illumination are not evaluated.
 """
 
-from math import cos, pi, tan
+from math import ceil, cos, floor, pi, tan
 
 import numpy as np
 from mathutils import Matrix, Vector
@@ -81,8 +81,15 @@ float lightAttenuation(vec3 position, bool volume, out vec3 toLight, out float l
 '''
 
 LIGHT_FRAGMENT = LIGHT_ATTENUATION + '''
-float shadowVisibility(vec3 position, float incidence) {
-    if (lightData.parameters.y < 0.5) return 1.0;
+struct SurfaceShadow {
+    vec3 projected;
+    vec3 dx;
+    vec3 dy;
+    float clipW;
+    int face;
+};
+
+SurfaceShadow surfaceShadow(vec3 position) {
     int face = 0;
     if (lightData.positionType.w == 1.0 || lightData.positionType.w == 3.0) {
         vec3 delta = position - lightData.positionType.xyz;
@@ -95,16 +102,29 @@ float shadowVisibility(vec3 position, float incidence) {
             face = delta.z > 0.0 ? 4 : 5;
     }
     vec4 clip = lightData.shadowMatrix[face] * vec4(position, 1.0);
-    if (clip.w <= 0.0) return 1.0;
-    vec3 projected = clip.xyz / clip.w * 0.5 + 0.5;
+    SurfaceShadow result;
+    result.clipW = clip.w;
+    result.face = face;
+    // Keep derivatives outside per-fragment branches/discards. The PCF receiver
+    // bias needs valid neighbouring fragments even at the edge of a spot cone.
+    float divisor = abs(clip.w) > 1e-8 ? clip.w : 1e-8;
+    result.projected = clip.xyz / divisor * 0.5 + 0.5;
+    result.dx = dFdx(result.projected);
+    result.dy = dFdy(result.projected);
+    return result;
+}
+
+float shadowVisibility(SurfaceShadow shadow, float incidence) {
+    if (shadow.clipW <= 0.0) return 1.0;
+    vec3 projected = shadow.projected;
     if (any(lessThan(projected, vec3(0.0))) ||
         any(greaterThan(projected, vec3(1.0)))) return 1.0;
-    ivec2 tile = ivec2(face % 3, face / 3) * int(lightData.parameters.z);
+    ivec2 tile = ivec2(shadow.face % 3, shadow.face / 3) * int(lightData.parameters.z);
     ivec2 pixel = ivec2(projected.xy * lightData.parameters.z);
     // Compare each tap against the receiver plane at that texel's centre.
     // A constant bias alone leaves sloped surfaces shadowing themselves.
-    vec3 dx = dFdx(projected);
-    vec3 dy = dFdy(projected);
+    vec3 dx = shadow.dx;
+    vec3 dy = shadow.dy;
     float determinant = dx.x * dy.y - dx.y * dy.x;
     vec2 slope = abs(determinant) > 1e-12
         ? vec2(dx.z * dy.y - dy.z * dx.y, dx.x * dy.z - dy.x * dx.z) / determinant
@@ -126,14 +146,62 @@ float shadowVisibility(vec3 position, float incidence) {
 
 void main() {
     vec3 normal = normalize(cross(dFdx(worldPosition), dFdy(worldPosition)));
+    SurfaceShadow shadow;
+    if (lightData.parameters.y > 0.5) shadow = surfaceShadow(worldPosition);
     vec3 toLight;
     float lightDistance;
     float attenuation = lightAttenuation(worldPosition, false, toLight, lightDistance);
     float incidence = max(dot(normal, toLight), 0.0);
-    float visibility = incidence > 0.0 ? shadowVisibility(worldPosition, incidence) : 0.0;
+    // In particular, do not fetch the nine shadow taps for pixels outside a
+    // spot's cone or cutoff. Reject only exact zeros, without a quality threshold.
+    if (attenuation <= 0.0 || incidence <= 0.0 ||
+        all(lessThanEqual(lightData.colorOuter.rgb, vec3(0.0)))) discard;
+    float visibility = lightData.parameters.y > 0.5 ? shadowVisibility(shadow, incidence) : 1.0;
     color = vec4(lightData.colorOuter.rgb * attenuation * incidence * visibility, 0.0);
 }
 '''
+
+
+def spot_surface_rect(light, corners, view_projection, resolution):
+    """Conservative pixel rectangle for a spot's contribution to scene surfaces.
+
+    Scene bounds cap the cone along its axis, independently of shadow clipping
+    and the volumetric distance. A square pyramid encloses the circular cone.
+    """
+    if not corners:
+        return None
+    position = light['matrix'].translation
+    axis = light['direction']
+    distance = max((corner - position).dot(axis) for corner in corners)
+    if light['cutoff'] > 0.0:
+        distance = min(distance, light['cutoff'])
+    if distance <= 0.0:
+        return None
+    radius = distance * tan(min(light['spot_angle'] * 0.5, pi * 0.5 - 1e-6))
+    # Construct an orthonormal basis: parent transforms can shear a light's
+    # matrix, whereas the shader always evaluates a circular cone around axis.
+    rotation = axis.to_track_quat('Z', 'Y').to_matrix()
+    right, up = rotation.col[0], rotation.col[1]
+    centre = position + axis * distance
+    points = [position]
+    points.extend(centre + right * (x * radius) + up * (y * radius)
+                  for x, y in ((-1, -1), (1, -1), (1, 1), (-1, 1)))
+    clip = [view_projection @ point.to_4d() for point in points]
+    for axis_index in range(2):
+        if (all(point[axis_index] < -point.w for point in clip)
+                or all(point[axis_index] > point.w for point in clip)):
+            return None
+    width, height = resolution
+    # Perspective division cannot bound a pyramid crossing the camera plane.
+    if any(point.w <= 1e-5 for point in clip):
+        return (0, 0, width, height)
+    projected = [(point.x / point.w * 0.5 + 0.5, point.y / point.w * 0.5 + 0.5) for point in clip]
+    # Expand outward by two pixels to include rasterization/derivative helpers.
+    left = max(0, floor(min(point[0] for point in projected) * width) - 2)
+    right = min(width, ceil(max(point[0] for point in projected) * width) + 2)
+    bottom = max(0, floor(min(point[1] for point in projected) * height) - 2)
+    top = min(height, ceil(max(point[1] for point in projected) * height) + 2)
+    return (left, bottom, right - left, top - bottom) if left < right and bottom < top else None
 
 
 def scene_lights(depsgraph, context=None):

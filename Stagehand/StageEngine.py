@@ -9,7 +9,7 @@ from .RegistrationUtils import (
 )
 from .StageLighting import (
     CachedUniformBuffer, LIGHT_BLOCK, LIGHT_FRAGMENT, SHADOW_SIZE, light_uniforms,
-    scene_lights, shadow_matrices,
+    scene_lights, shadow_matrices, spot_surface_rect,
 )
 from .StageVolume import VolumePass, create_shaders as create_volume_shaders
 from .StageGeometry import (
@@ -19,7 +19,7 @@ from .StageGeometry import (
 
 
 ENGINE_ID = 'STAGE_ENGINE'
-BACKGROUND = (0.05, 0.05, 0.05, 1.0)
+BACKGROUND = (0.0, 0.0, 0.0, 1.0)
 _compatible_panels = []
 
 
@@ -312,7 +312,11 @@ void main() {
         shadow_texture, shadow = atlas.color, atlas.framebuffer
         for index, light in enumerate(self._lights):
             volume_rect = volume.light_rect(light) if volume is not None else None
-            if light['energy'] <= 0.0 and volume_rect is None:
+            surface_rect = None
+            if light['energy'] > 0.0:
+                surface_rect = (spot_surface_rect(light, corners, view_projection, viewport[2:])
+                                if light['kind'] == 2 else (0, 0, *viewport[2:]))
+            if surface_rect is None and volume_rect is None:
                 continue
             if corners:
                 matrices = shadow_matrices(light, corners, volume.eye if volume is not None else None)
@@ -339,8 +343,21 @@ void main() {
             buffer = self._ensure_light_buffer(index, values)
             lighting.uniform_block('lightData', buffer)
             lighting.uniform_sampler('shadowAtlas', shadow_texture)
-            if light['energy'] > 0.0:
-                self._draw_batches(lighting, view_projection)
+            if surface_rect is not None:
+                if light['kind'] == 2:
+                    # Restrict only this light's surface pass. Shadow maps and
+                    # volumetric attachments must never inherit this rectangle.
+                    previous_scissor = gpu.state.scissor_get()
+                    x, y, width, height = surface_rect
+                    gpu.state.scissor_set(viewport[0] + x, viewport[1] + y, width, height)
+                    gpu.state.scissor_test_set(True)
+                    try:
+                        self._draw_batches(lighting, view_projection)
+                    finally:
+                        gpu.state.scissor_test_set(False)
+                        gpu.state.scissor_set(*previous_scissor)
+                else:
+                    self._draw_batches(lighting, view_projection)
             if volume_rect is not None:
                 volume.draw_light(buffer, shadow_texture, volume_rect)
 

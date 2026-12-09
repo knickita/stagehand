@@ -555,6 +555,112 @@ class StageEngineTests(unittest.TestCase):
         rect = StageVolume.spot_screen_rect(data, projection @ view, [camera.location], (32, 32))
         self.assertIsNone(rect)
 
+    def test_spot_surface_scissor_preserves_cone_edges_and_shadows(self):
+        self.sun.hide_render = True
+        self.mesh.scale = (4, 4, 1)
+        self.mesh.rotation_euler.x = 0.12
+        bpy.ops.object.light_add(type='SPOT', location=(0.2, 0, 2))
+        light = bpy.context.object
+        light.data.energy = 500
+        light.data.spot_size = pi / 6
+        light.data.spot_blend = 0.35
+        bpy.ops.mesh.primitive_cube_add(size=0.2, location=(0.25, 0, 0.75))
+        rectangles = []
+        original = self.engine.spot_surface_rect
+
+        def capture(*args):
+            rectangle = original(*args)
+            rectangles.append(rectangle)
+            return rectangle
+
+        for camera_type, fog in (('ORTHO', 0), ('PERSP', 0), ('PERSP', 0.03)):
+            with self.subTest(camera=camera_type, fog=fog):
+                self.scene.camera.data.type = camera_type
+                self.scene.stage_engine.fog_density = fog
+                with patch.object(self.engine, 'spot_surface_rect', side_effect=capture):
+                    optimized = self.render_pixels()
+                with patch.object(self.engine, 'spot_surface_rect', return_value=(0, 0, 64, 64)):
+                    unrestricted = self.render_pixels()
+                self.assertGreater(float(optimized[..., 0].max()), 0.1)
+                np.testing.assert_allclose(optimized, unrestricted, atol=1e-5)
+        self.assertTrue(any(rect and rect[2] * rect[3] < 64 * 64 * 0.75 for rect in rectangles))
+
+    def test_spot_surface_scissor_handles_offscreen_and_near_camera_lights(self):
+        self.sun.hide_render = True
+        self.mesh.scale = (4, 4, 1)
+        self.scene.camera.data.type = 'PERSP'
+        bpy.ops.object.light_add(type='SPOT')
+        light = bpy.context.object
+        light.data.energy = 1000
+        for location, target, angle, cutoff in (
+                ((0, 0, 6), (0, 0, 0), pi / 6, 0),  # Camera inside cone.
+                ((3, 0, 2), (0, 0, 0), pi / 8, 0),  # Emitter outside view.
+                ((0, 0, 2), (0, 0, 3), pi / 4, 0),  # Cone points away.
+                ((0, 0, 2), (0, 0, 0), pi * 0.99, 0),
+                ((0, 0, 2), (0, 0, 0), pi / 3, 2.2)):
+            with self.subTest(location=location, angle=angle, cutoff=cutoff):
+                light.location = location
+                light.rotation_euler = (Vector(target) - Vector(location)).to_track_quat('-Z', 'Y').to_euler()
+                light.data.spot_size = angle
+                light.data.use_custom_distance = cutoff > 0
+                if cutoff:
+                    light.data.cutoff_distance = cutoff
+                optimized = self.render_pixels()
+                with patch.object(self.engine, 'spot_surface_rect', return_value=(0, 0, 64, 64)):
+                    unrestricted = self.render_pixels()
+                np.testing.assert_allclose(optimized, unrestricted, atol=1e-5)
+
+    def test_spot_surface_bounds_do_not_use_the_volumetric_distance(self):
+        self.sun.hide_render = True
+        self.mesh.location.z = -150
+        self.mesh.scale = (4, 4, 1)
+        bpy.ops.object.light_add(type='SPOT', location=(-4, 0, 2))
+        light = bpy.context.object
+        light.data.energy = 1000000
+        light.data.spot_size = pi / 36
+        optimized = self.render_pixels()
+        with patch.object(self.engine, 'spot_surface_rect', return_value=(0, 0, 64, 64)):
+            unrestricted = self.render_pixels()
+        self.assertGreater(float(unrestricted[..., 0].max()), 0.01)
+        np.testing.assert_allclose(optimized, unrestricted, atol=1e-5)
+
+    def test_spot_scissors_do_not_leak_between_lights_or_offset_viewports(self):
+        self.sun.hide_render = True
+        self.mesh.scale = (4, 4, 1)
+        self.scene.render.resolution_x = self.scene.render.resolution_y = 96
+        for x, color in ((-0.8, (1, 0, 0)), (0.8, (0, 0, 1))):
+            bpy.ops.object.light_add(type='SPOT', location=(x, 0, 2))
+            bpy.context.object.data.energy = 500
+            bpy.context.object.data.color = color
+            bpy.context.object.data.spot_size = pi / 8
+        render_type = self.engine.STAGEHAND_RENDER_engine
+        original = render_type._draw_geometry
+        captures = []
+
+        def capture(engine, projection, background, view=None, perspective=True):
+            import gpu
+
+            for fog in (0, 0.03):
+                engine._fog = fog
+                for restrict in (True, False):
+                    gpu.state.viewport_set(8, 12, 64, 64)
+                    if restrict:
+                        original(engine, projection, background, view, perspective)
+                    else:
+                        with patch.object(self.engine, 'spot_surface_rect', return_value=(0, 0, 64, 64)):
+                            original(engine, projection, background, view, perspective)
+                    buffer = gpu.state.active_framebuffer_get().read_color(8, 12, 64, 64, 4, 0, 'FLOAT')
+                    buffer.dimensions = 64 * 64 * 4
+                    captures.append(np.array(buffer).reshape(64, 64, 4))
+            gpu.state.viewport_set(0, 0, 96, 96)
+
+        with patch.object(render_type, '_draw_geometry', capture):
+            self.render_pixels()
+        for index in (0, 2):
+            np.testing.assert_allclose(captures[index], captures[index + 1], atol=1e-5)
+            self.assertGreater(float(captures[index][..., 0].max()), 0.1)
+            self.assertGreater(float(captures[index][..., 2].max()), 0.1)
+
     def test_shadow_attachments_are_reused_and_only_resize_for_capacity_changes(self):
         import gpu
 
