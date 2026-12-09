@@ -99,6 +99,20 @@ def _update_scene(engine, depsgraph, context=None):
     engine._ambient, engine._fog = _environment_snapshot(scene)
 
 
+class _ShadowAtlas:
+    """GPU attachments owned by one render-engine instance and its GPU context."""
+
+    def __init__(self, tile_size, cube):
+        import gpu
+
+        self.tile_size = tile_size
+        self.cube = cube
+        self.size = (tile_size * 3, tile_size * 2) if cube else (tile_size, tile_size)
+        self.color = gpu.types.GPUTexture(self.size, format='R32F')
+        self.depth = gpu.types.GPUTexture(self.size, format='DEPTH_COMPONENT32F')
+        self.framebuffer = gpu.types.GPUFrameBuffer(depth_slot=self.depth, color_slots=(self.color,))
+
+
 class STAGEHAND_RENDER_engine(bpy.types.RenderEngine):
     bl_idname = ENGINE_ID
     bl_label = 'Stage Engine'
@@ -118,6 +132,23 @@ class STAGEHAND_RENDER_engine(bpy.types.RenderEngine):
         self._volume_shaders = None
         self._geometry_cache = GeometryCache()
         self._gpu_instances = {}
+        self._shadow_atlas = None
+
+    def _ensure_shadow_atlas(self, tile_size, cube):
+        cached = self._shadow_atlas
+        if cached is not None:
+            # Retain cube capacity when switching back to Spot/Sun or disabling
+            # shadows, avoiding repeated allocations while lights are animated.
+            if tile_size == 1 or tile_size == cached.tile_size:
+                if not cube or cached.cube:
+                    return cached
+            if tile_size == 1:
+                tile_size = cached.tile_size
+            cube = cube or cached.cube
+        # Publish only a complete allocation; a failed resize leaves the old one.
+        atlas = _ShadowAtlas(tile_size, cube)
+        self._shadow_atlas = atlas
+        return atlas
 
     def _ensure_shader(self):
         import gpu
@@ -229,14 +260,13 @@ void main() {
         corners = self._geometry_cache.bounds
         if not self._lights:
             return
-        # Reuse one atlas across lights, keeping GPU memory bounded.
+        # Reuse the same attachments across lights and successive redraws.
         shadows_enabled = corners and any(light['shadow'] for light in self._lights)
         size = SHADOW_SIZE if shadows_enabled else 1
-        cube = any(light['shadow'] and light['kind'] in (1, 3) for light in self._lights)
-        atlas_size = (size * 3, size * 2) if cube else (size, size)
-        shadow_texture = gpu.types.GPUTexture(atlas_size, format='R32F')
-        shadow_depth = gpu.types.GPUTexture(atlas_size, format='DEPTH_COMPONENT32F')
-        shadow = gpu.types.GPUFrameBuffer(depth_slot=shadow_depth, color_slots=(shadow_texture,))
+        cube = bool(shadows_enabled) and any(light['shadow'] and light['kind'] in (1, 3) for light in self._lights)
+        atlas = self._ensure_shadow_atlas(size, cube)
+        size, atlas_size = atlas.tile_size, atlas.size
+        shadow_texture, shadow = atlas.color, atlas.framebuffer
         for light in self._lights:
             volume_rect = volume.light_rect(light) if volume is not None else None
             if light['energy'] <= 0.0 and volume_rect is None:

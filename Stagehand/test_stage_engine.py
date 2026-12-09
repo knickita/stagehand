@@ -545,6 +545,61 @@ class StageEngineTests(unittest.TestCase):
         rect = StageVolume.spot_screen_rect(data, projection @ view, [camera.location], (32, 32))
         self.assertIsNone(rect)
 
+    def test_shadow_attachments_are_reused_and_only_resize_for_capacity_changes(self):
+        import gpu
+
+        state = SimpleNamespace(_shadow_atlas=None)
+        ensure = self.engine.STAGEHAND_RENDER_engine._ensure_shadow_atlas
+        with patch.object(gpu.types, 'GPUTexture', side_effect=lambda *a, **k: object()) as textures:
+            with patch.object(gpu.types, 'GPUFrameBuffer', side_effect=lambda **k: object()) as framebuffers:
+                small = ensure(state, 1, False)
+                self.assertIs(ensure(state, 1, False), small)
+                spot = ensure(state, self.engine.SHADOW_SIZE, False)
+                self.assertIs(ensure(state, self.engine.SHADOW_SIZE, False), spot)
+                self.assertEqual(spot.size, (512, 512))
+                cube = ensure(state, self.engine.SHADOW_SIZE, True)
+                self.assertIs(ensure(state, self.engine.SHADOW_SIZE, False), cube)
+                self.assertIs(ensure(state, 1, False), cube)
+                self.assertIs(ensure(state, self.engine.SHADOW_SIZE, True), cube)
+                self.assertEqual(cube.size, (1536, 1024))
+                self.assertEqual(textures.call_count, 6)
+                self.assertEqual(framebuffers.call_count, 3)
+                resized = ensure(state, self.engine.SHADOW_SIZE * 2, False)
+                self.assertIsNot(resized, cube)
+                self.assertTrue(resized.cube)
+                self.assertEqual(resized.size, (3072, 2048))
+                self.assertEqual(textures.call_count, 8)
+
+    def test_reused_shadow_textures_update_when_the_light_moves(self):
+        self.sun.rotation_euler.y = -pi / 4
+        bpy.ops.mesh.primitive_cube_add(size=0.3, location=(0, 0, 0.75))
+        render_type = self.engine.STAGEHAND_RENDER_engine
+        original = render_type._draw_geometry
+        captures, attachments = [], []
+
+        def capture(engine, projection, background, view=None, perspective=True):
+            import gpu
+
+            for rotation in (-pi / 4, pi / 4):
+                matrix = Matrix.Rotation(rotation, 4, 'Y')
+                engine._lights = [dict(engine._lights[0], matrix=matrix,
+                                       direction=matrix.to_3x3() @ Vector((0, 0, -1)))]
+                original(engine, projection, background, view, perspective)
+                atlas = engine._shadow_atlas
+                attachments.append((id(atlas.color), id(atlas.depth), id(atlas.framebuffer)))
+                buffer = gpu.state.active_framebuffer_get().read_color(0, 0, 64, 64, 4, 0, 'FLOAT')
+                buffer.dimensions = 64 * 64 * 4
+                captures.append(np.array(buffer, dtype=np.float32).reshape(64, 64, 4))
+
+        with patch.object(render_type, '_draw_geometry', capture):
+            self.render_pixels()
+        self.assertEqual(len(captures), 2)
+        self.assertEqual(attachments[0], attachments[1])
+        self.assertLess(float(captures[0][32, 44, 0]), 0.05)
+        self.assertGreater(float(captures[0][32, 20, 0]), 0.6)
+        self.assertLess(float(captures[1][32, 20, 0]), 0.05)
+        self.assertGreater(float(captures[1][32, 44, 0]), 0.6)
+
 
 if __name__ == '__main__':
     suite = unittest.defaultTestLoader.loadTestsFromTestCase(StageEngineTests)
