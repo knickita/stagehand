@@ -13,12 +13,19 @@ def _load_submodule(module_name):
 solver = _load_submodule("solver")
 scene = _load_submodule("scene")
 mesh = _load_submodule("mesh")
+editor = _load_submodule("editor")
 operators = _load_submodule("operators")
 
 
 def register():
     operators.register()
+    try:
+        editor.register()
+    except Exception:
+        operators.unregister()
+        raise
 
 
 def unregister():
+    editor.unregister()
     operators.unregister()

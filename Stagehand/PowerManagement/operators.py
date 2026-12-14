@@ -1,6 +1,7 @@
 import bpy
 
 from .. import ProjectDatabase
+from .editor import refresh_power_graph
 from .mesh import (
     THREEPHASE_POWER_LINES_MATERIAL_NAME,
     THREEPHASE_POWER_LINES_MESH_NAME,
@@ -413,7 +414,10 @@ class STAGEHAND_OT_generate_power_lines(bpy.types.Operator):
                 cable_radius_scale=2.0,
                 profiler=profiler,
             )
-            ProjectDatabase.set_generated_powerlines(result.generated_powerline_connections)
+            ProjectDatabase.set_generated_powerlines(
+                result.generated_powerline_connections,
+                topology=result.power_line_topology,
+            )
             profiler.step("save generated powerline map", generated_connections=len(result.generated_powerline_connections))
         except PowerSolverError as exc:
             profiler.step("operator failed", error=str(exc))
@@ -423,6 +427,11 @@ class STAGEHAND_OT_generate_power_lines(bpy.types.Operator):
             profiler.step("operator failed", error=str(exc))
             self.report({'ERROR'}, f"Unable to generate power lines: {exc}")
             return {'CANCELLED'}
+
+        try:
+            refresh_power_graph(context)
+        except (RuntimeError, ValueError) as exc:
+            self.report({'WARNING'}, f"Power lines generated, but graph refresh failed: {exc}")
 
         used_outputs = len(result.power_line_output_assignments)
         used_threephase_outputs = len(result.threephase_output_assignments)

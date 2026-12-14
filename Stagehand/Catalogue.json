@@ -1019,7 +1019,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -1033,7 +1034,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -1047,7 +1049,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -1061,7 +1064,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -1075,7 +1079,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -1089,7 +1094,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -1103,7 +1109,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -1117,7 +1124,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -1131,7 +1139,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [
@@ -1145,7 +1154,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [
@@ -1159,7 +1169,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [
@@ -1173,7 +1184,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [
@@ -5005,7 +5017,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -5019,7 +5032,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -5033,7 +5047,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [
@@ -5047,7 +5062,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -5061,7 +5077,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -5075,7 +5092,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [
@@ -5089,7 +5107,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -5103,7 +5122,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -5117,7 +5137,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [
@@ -5131,7 +5152,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -5145,7 +5167,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -5159,7 +5182,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [
@@ -5237,7 +5261,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -5251,7 +5276,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -5265,7 +5291,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [
@@ -5279,7 +5306,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 1
                 },
                 {
                     "posdir": [
@@ -5293,7 +5321,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 2
                 },
                 {
                     "posdir": [
@@ -5307,7 +5336,8 @@
                     ],
                     "displayradius": 0.03,
                     "type": 4,
-                    "allowrotations": "none"
+                    "allowrotations": "none",
+                    "phase": 3
                 },
                 {
                     "posdir": [

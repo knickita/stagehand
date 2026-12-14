@@ -15,6 +15,7 @@ from ..LinkTypes import (
     StagehandLinkType,
     are_link_types_compatible,
 )
+from .routing import power_line_topology
 from .solver import PowerInputNode, PowerSolver, PowerSolverError, position_key
 
 try:
@@ -87,6 +88,7 @@ class PowerGenerationResult:
     threephase_routes: dict = field(default_factory=dict)
     threephase_roots: dict = field(default_factory=dict)
     generated_powerline_connections: dict = field(default_factory=dict)
+    power_line_topology: dict = field(default_factory=dict)
     cable_anchor_offsets: dict = field(default_factory=dict)
     warnings: list = field(default_factory=list)
 
@@ -118,9 +120,8 @@ def _iter_cable_anchor_planes():
             yield obj
 
 
-def _has_tag(obj, tag):
-    target = tag.lower()
-    return any(str(tag_item.value).lower() == target for tag_item in obj.stagehand.tags)
+def is_power_supply(obj):
+    return any(tag.value.lower() == "powersupply" for tag in obj.stagehand.tags)
 
 
 def _link_rotation(link):
@@ -511,7 +512,7 @@ def _find_starting_power_node(context):
         return position, label
 
     stagehand_objects = list(_iter_stagehand_objects())
-    power_supply_objects = [obj for obj in stagehand_objects if _has_tag(obj, "powersupply")]
+    power_supply_objects = [obj for obj in stagehand_objects if is_power_supply(obj)]
     for position, label in _iter_power_output_nodes(power_supply_objects):
         return position, label
 
@@ -1025,11 +1026,12 @@ def generate_power_solution(
             f"plugged {len(threephase_assignments)} of {len(threephase_input_nodes)} threephase input(s)."
         )
 
+    input_uids_by_node = _power_input_link_uids_by_node(solver, input_power_nodes)
     generated_powerline_connections = _generated_powerline_connections(
         solver,
         required_line_ids,
         assignments,
-        _power_input_link_uids_by_node(solver, input_power_nodes),
+        input_uids_by_node,
     )
     generated_powerline_connections.update(_generated_direct_powerline_connections(
         threephase_input_nodes,
@@ -1104,6 +1106,7 @@ def generate_power_solution(
         threephase_routes=threephase_routes,
         threephase_roots=threephase_roots,
         generated_powerline_connections=generated_powerline_connections,
+        power_line_topology=power_line_topology(assignments, power_line_routes, input_uids_by_node),
         cable_anchor_offsets=cable_anchor_offsets,
         warnings=warnings,
     )

@@ -14,7 +14,6 @@ class Stagehand_MT_menu(bpy.types.Menu):
         self.layout.separator()
         self.layout.operator("stagehand.add_cable_obstacle", text="Add Cable Obstacle")
         self.layout.operator("stagehand.add_cable_anchor_plane", text="Add Cable Anchor Plane")
-        self.layout.operator("stagehand.generate_power_lines", text="Generate Power Lines")
         self.layout.separator()
         self.layout.operator("stagehand.generate_pdf_drawings", text="Generate PDF Drawings")
         self.layout.operator("stagehand.generate_pdf_power", text="Generate PDF Power")

@@ -124,6 +124,8 @@ class StagehandLinkItem(bpy.types.PropertyGroup):
         default=0,
     )
 
+    phase: bpy.props.IntProperty(name="Phase", default=0, min=0, max=3)
+
     allowRotations: bpy.props.StringProperty(
         name="Allow Rotations",
         default="none",
@@ -398,6 +400,7 @@ def _snapshot_stagehand_links(links):
                 "index": index,
                 "uid": str(link.uid),
                 "type": int(link.type),
+                "phase": int(link.phase),
                 "allowRotations": str(getattr(link, "allowRotations", "none")),
                 "cylindricalType": bool(link.cylindricalType),
                 "planeType": bool(link.planeType),
@@ -465,6 +468,8 @@ def _apply_stagehand_link_data(link_item, link_data, preserved_state=None):
 
     ensure_stagehand_link_uid(link_item)
     link_item.type = int(link_data.get("type", 0))
+    phase = link_data.get("phase", 0)
+    link_item.phase = int(phase) if phase in (1, 2, 3) else 0
     link_item.allowRotations = _normalize_link_rotation_mode(
         link_data.get("allowrotations", default_link_allow_rotations(link_item.type))
     )

@@ -11,6 +11,7 @@ CONNECTIONS_KEY = "stagehand_connections"
 LINK_PARENTS_KEY = "stagehand_link_parents"
 OBJECT_NAMES_KEY = "stagehand_object_names"
 GENERATED_POWERLINES_KEY = "stagehand_generated_powerlines"
+POWER_LINE_TOPOLOGY_KEY = "stagehand_power_line_topology"
 ASSET_CACHE_KEY = "stagehand_asset_cache"
 DATABASE_SELECT_GUARD_INTERVAL = 0.5
 STAGEHAND_COLLECTION_NAME = "stagehand"
@@ -272,11 +273,23 @@ def get_generated_powerlines(create=False):
     return _coerce_string_dict(database_object.get(GENERATED_POWERLINES_KEY))
 
 
-def set_generated_powerlines(generated_powerlines):
+def get_power_line_topology():
+    database_object = get_database_object(create=False)
+    if database_object is None:
+        return {}
+    try:
+        topology = json.loads(database_object.get(POWER_LINE_TOPOLOGY_KEY, "{}"))
+    except (TypeError, ValueError):
+        return {}
+    return topology if isinstance(topology, dict) else {}
+
+
+def set_generated_powerlines(generated_powerlines, topology=None):
     database_object = get_database_object(create=True)
     if database_object is None:
         return
     _set_mapping_value(database_object, GENERATED_POWERLINES_KEY, generated_powerlines)
+    database_object[POWER_LINE_TOPOLOGY_KEY] = json.dumps(topology or {}, separators=(",", ":"))
 
 
 def get_asset_cache(create=False):
@@ -336,7 +349,10 @@ def remove_generated_powerlines_for_link_uids(link_uids):
     if not link_uid_set:
         return 0
 
-    generated_powerlines = get_generated_powerlines(create=False)
+    database_object = get_database_object(create=False)
+    if database_object is None:
+        return 0
+    generated_powerlines = _coerce_string_dict(database_object.get(GENERATED_POWERLINES_KEY))
     filtered_powerlines = {
         input_link_uid: output_link_uid
         for input_link_uid, output_link_uid in generated_powerlines.items()
@@ -344,7 +360,7 @@ def remove_generated_powerlines_for_link_uids(link_uids):
     }
     removed_count = len(generated_powerlines) - len(filtered_powerlines)
     if removed_count > 0:
-        set_generated_powerlines(filtered_powerlines)
+        _set_mapping_value(database_object, GENERATED_POWERLINES_KEY, filtered_powerlines)
     return removed_count
 
 
