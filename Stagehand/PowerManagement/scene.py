@@ -1,11 +1,12 @@
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import os
 
 import bpy
 from mathutils import Quaternion, Vector
 
+from .. import LoadCatalogue, ProjectDatabase
 from ..AddStagehandObject import ensure_stagehand_link_uid, ensure_stagehand_uid
 from ..LinkTypes import (
     MONOPHASE_POWER_INPUT_LINK_TYPES,
@@ -15,6 +16,7 @@ from ..LinkTypes import (
     StagehandLinkType,
     are_link_types_compatible,
 )
+from .phase_patch import OutletCandidate, balance_panels
 from .routing import power_line_topology
 from .solver import PowerInputNode, PowerSolver, PowerSolverError, position_key
 
@@ -54,6 +56,7 @@ class PowerOutputNode:
     link_index: int = -1
     link_type: int = -1
     node_id: int = -1
+    phase: int = 0
 
 
 @dataclass(frozen=True)
@@ -122,6 +125,19 @@ def _iter_cable_anchor_planes():
 
 def is_power_supply(obj):
     return any(tag.value.lower() == "powersupply" for tag in obj.stagehand.tags)
+
+
+def outlet_phase(obj, index, link):
+    if link.phase:
+        return link.phase
+    # Existing objects can predate the phase field stored on their links.
+    asset = LoadCatalogue.CATALOGUE_BY_ID.get(obj.stagehand.asset_id, {})
+    ports = asset.get("links", ())
+    if index < len(ports) and ports[index].get("type") == link.type:
+        phase = ports[index].get("phase")
+        if phase in (1, 2, 3):
+            return int(phase)
+    return 0
 
 
 def _link_rotation(link):
@@ -457,6 +473,7 @@ def _iter_power_16a_output_nodes():
                 object_name=obj.name_full,
                 link_index=link_index,
                 link_type=int(link.type),
+                phase=outlet_phase(obj, link_index, link),
             )
 
 
@@ -598,16 +615,7 @@ def _resolve_power_output_nodes(solver, output_nodes, output_description="16A ou
         node_id = _node_id_for_position(solver, output_node.position)
         if node_id is None:
             raise PowerSolverError(f"{output_description} is not present in graph: {output_node.label}")
-        resolved_outputs.append(PowerOutputNode(
-            position=output_node.position,
-            label=output_node.label,
-            object_uid=output_node.object_uid,
-            link_uid=output_node.link_uid,
-            object_name=output_node.object_name,
-            link_index=output_node.link_index,
-            link_type=output_node.link_type,
-            node_id=node_id,
-        ))
+        resolved_outputs.append(replace(output_node, node_id=node_id))
     return resolved_outputs
 
 
@@ -702,8 +710,7 @@ def _required_power_line_ids(solver):
     ))
 
 
-def _line_representative_position(solver, line_id):
-    destinations = _line_destination_nodes(solver, line_id)
+def _line_representative_position(solver, destinations):
     if not destinations:
         return Vector((0.0, 0.0, 0.0))
 
@@ -777,14 +784,18 @@ def _build_direct_power_line_routes(solver, input_node_ids, assignments, bfs_cac
     return power_line_roots, power_line_routes
 
 
-def _assign_power_lines_to_outputs(solver, required_line_ids, output_nodes):
+def _assign_power_lines_to_outputs(solver, required_line_ids, output_nodes, feeders=None):
     if not required_line_ids:
         return {}, {}, {}, ()
 
     resolved_outputs = _resolve_power_output_nodes(solver, output_nodes)
-    representatives = {
-        line_id: _line_representative_position(solver, line_id)
+    destinations_by_line = {
+        line_id: _line_destination_nodes(solver, line_id)
         for line_id in required_line_ids
+    }
+    representatives = {
+        line_id: _line_representative_position(solver, destinations)
+        for line_id, destinations in destinations_by_line.items()
     }
     bfs_cache = {}
     candidates = []
@@ -794,36 +805,60 @@ def _assign_power_lines_to_outputs(solver, required_line_ids, output_nodes):
         bfs_cache[output_index] = (distances, parents)
         output_position = Vector(output_node.position)
 
-        for line_id in required_line_ids:
-            destinations = _line_destination_nodes(solver, line_id)
+        for line_id, destinations in destinations_by_line.items():
             reachable_destinations = tuple(destination for destination in destinations if destination in distances)
             if not reachable_destinations:
                 continue
             graph_distance = sum(distances[destination] for destination in reachable_destinations)
             euclidean_distance = (output_position - representatives[line_id]).length_squared
-            candidates.append((-len(reachable_destinations), graph_distance, euclidean_distance, line_id, output_index, reachable_destinations))
+            candidates.append(OutletCandidate(
+                line_id, output_index, reachable_destinations, graph_distance, euclidean_distance
+            ))
 
-    assignments = {}
-    assigned_lines = set()
+    patch = {}
     used_outputs = set()
 
-    for _reachable_count, _graph_distance, _euclidean_distance, line_id, output_index, reachable_destinations in sorted(candidates):
-        if line_id in assigned_lines or output_index in used_outputs:
+    for candidate in sorted(candidates, key=lambda match: (
+        -len(match.destinations), match.hops, match.distance_squared, match.line_id, match.outlet_index
+    )):
+        if candidate.line_id in patch or candidate.outlet_index in used_outputs:
             continue
+        patch[candidate.line_id] = candidate
+        used_outputs.add(candidate.outlet_index)
 
-        output_node = resolved_outputs[output_index]
+    lines_by_panel = defaultdict(dict)
+    for line_id, candidate in patch.items():
+        outlet = resolved_outputs[candidate.outlet_index]
+        if outlet.phase and outlet.object_uid:
+            lines_by_panel[outlet.object_uid][line_id] = candidate
+
+    choices_by_panel = defaultdict(lambda: defaultdict(list))
+    for candidate in candidates:
+        outlet = resolved_outputs[candidate.outlet_index]
+        if candidate.line_id in lines_by_panel.get(outlet.object_uid, ()):
+            choices_by_panel[outlet.object_uid][candidate.line_id].append(candidate)
+
+    phases = [outlet.phase for outlet in resolved_outputs]
+    watts = {
+        line_id: sum(solver.power_node_consumptions[destination] for destination in candidate.destinations)
+        for panel_patch in lines_by_panel.values()
+        for line_id, candidate in panel_patch.items()
+    }
+    patch.update(balance_panels(lines_by_panel, choices_by_panel, phases, watts, feeders or {}))
+
+    assignments = {}
+    for line_id, candidate in patch.items():
+        output_node = resolved_outputs[candidate.outlet_index]
         assignments[line_id] = PowerLineOutputAssignment(
             line_id=line_id,
-            output_index=output_index,
+            output_index=candidate.outlet_index,
             output_node_id=output_node.node_id,
             output_label=output_node.label,
             output_position=output_node.position,
             output_object_uid=output_node.object_uid,
             output_link_uid=output_node.link_uid,
-            destination_node_ids=reachable_destinations,
+            destination_node_ids=candidate.destinations,
         )
-        assigned_lines.add(line_id)
-        used_outputs.add(output_index)
 
     missing_lines = tuple(line_id for line_id in required_line_ids if line_id not in assignments)
     assigned_line_ids = tuple(line_id for line_id in required_line_ids if line_id in assignments)
@@ -841,6 +876,36 @@ def _power_links_are_compatible(input_link_type, output_link_type):
         return are_link_types_compatible(input_link_type, output_link_type)
     except (TypeError, ValueError):
         return False
+
+def _threephase_feeders(input_nodes, output_nodes, assignments):
+    """Find the supply outlet shared by panels on the same three-phase feed."""
+    if not input_nodes or not output_nodes:
+        return {}
+    outputs_by_uid = {outlet.link_uid: outlet for outlet in output_nodes}
+    manual = ProjectDatabase.get_connections()
+    upstream = {}
+    for index, inlet in enumerate(input_nodes):
+        outlet = next((
+            outputs_by_uid[uid] for uid in sorted(manual.get(inlet.link_uid, ()))
+            if uid in outputs_by_uid and outputs_by_uid[uid].object_uid != inlet.object_uid
+            and _power_links_are_compatible(inlet.link_type, outputs_by_uid[uid].link_type)
+        ), None)
+        if outlet is None and index in assignments:
+            outlet = outputs_by_uid.get(assignments[index].output_link_uid)
+        if outlet is not None and outlet.object_uid != inlet.object_uid:
+            upstream.setdefault(inlet.object_uid, outlet)
+
+    feeders = {}
+    for panel_uid in upstream:
+        source = upstream[panel_uid]
+        visited = {panel_uid}
+        while source.object_uid in upstream and source.object_uid not in visited:
+            visited.add(source.object_uid)
+            source = upstream[source.object_uid]
+        if source.object_uid not in visited:
+            feeders[panel_uid] = source.link_uid
+    return feeders
+
 
 def _assign_threephase_inputs_to_outputs(solver, input_nodes, output_nodes):
     if not input_nodes:
@@ -988,18 +1053,6 @@ def generate_power_solution(
     required_line_ids = _required_power_line_ids(solver)
     if profiler is not None:
         profiler.step("collect required monophase lines", required_lines=len(required_line_ids))
-    assignments, power_line_roots, power_line_routes, missing_line_ids = _assign_power_lines_to_outputs(
-        solver,
-        required_line_ids,
-        power_16a_outputs,
-    )
-    if profiler is not None:
-        profiler.step(
-            "assign monophase outputs",
-            assigned=len(assignments),
-            missing=len(missing_line_ids),
-            routes=len(power_line_routes),
-        )
     threephase_assignments, threephase_roots, threephase_routes, missing_threephase_inputs = _assign_threephase_inputs_to_outputs(
         solver,
         threephase_input_nodes,
@@ -1011,6 +1064,20 @@ def generate_power_solution(
             assigned=len(threephase_assignments),
             missing=len(missing_threephase_inputs),
             routes=len(threephase_routes),
+        )
+    feeders = _threephase_feeders(threephase_input_nodes, threephase_outputs, threephase_assignments)
+    assignments, power_line_roots, power_line_routes, missing_line_ids = _assign_power_lines_to_outputs(
+        solver,
+        required_line_ids,
+        power_16a_outputs,
+        feeders,
+    )
+    if profiler is not None:
+        profiler.step(
+            "assign monophase outputs",
+            assigned=len(assignments),
+            missing=len(missing_line_ids),
+            routes=len(power_line_routes),
         )
 
     missing_16a_outputs = len(missing_line_ids)

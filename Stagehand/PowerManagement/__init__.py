@@ -11,9 +11,11 @@ def _load_submodule(module_name):
 
 
 solver = _load_submodule("solver")
+phase_patch = _load_submodule("phase_patch")
 scene = _load_submodule("scene")
 mesh = _load_submodule("mesh")
 editor = _load_submodule("editor")
+hover = _load_submodule("hover")
 operators = _load_submodule("operators")
 
 
@@ -24,8 +26,16 @@ def register():
     except Exception:
         operators.unregister()
         raise
+    try:
+        hover.register()
+    except Exception:
+        hover.unregister()
+        editor.unregister()
+        operators.unregister()
+        raise
 
 
 def unregister():
+    hover.unregister()
     editor.unregister()
     operators.unregister()

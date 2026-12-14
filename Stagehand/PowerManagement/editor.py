@@ -3,7 +3,7 @@ from math import sqrt
 
 import bpy
 
-from .. import Connections, LoadCatalogue, ProjectDatabase
+from .. import Connections, ProjectDatabase
 from ..LinkTypes import (
     POWER_INPUT_LINK_TYPES,
     POWER_LINK_TYPES,
@@ -19,7 +19,7 @@ from ..RegistrationUtils import (
     safe_unregister_class,
 )
 from .routing import outlet_load, visible_route_edges
-from .scene import is_power_supply
+from .scene import is_power_supply, outlet_phase
 
 
 TREE_TYPE = "StagehandPowerNodeTree"
@@ -135,19 +135,6 @@ def _output_routes(tree):
     return routes
 
 
-def _outlet_phase(obj, index, link):
-    if link.phase:
-        return link.phase
-    # Existing objects can predate the phase field stored on their links.
-    asset = LoadCatalogue.CATALOGUE_BY_ID.get(obj.stagehand.asset_id, {})
-    ports = asset.get("links", ())
-    if index < len(ports) and ports[index].get("type") == link.type:
-        phase = ports[index].get("phase")
-        if phase in (1, 2, 3):
-            return int(phase)
-    return 0
-
-
 def _format_amps(watts):
     amps = watts / PHASE_VOLTAGE
     if 0 < amps < 0.01:
@@ -170,7 +157,7 @@ def _update_output_loads(tree, nodes):
             index = int(port_number)
             link = obj.stagehand.links[index]
             outputs_by_node[node].append(socket)
-            phases[socket] = _outlet_phase(obj, index, link)
+            phases[socket] = outlet_phase(obj, index, link)
             if link.type in THREEPHASE_POWER_LINK_TYPES:
                 three_phase.add(socket)
             connector_labels[socket] = link_type_label(link.type).removeprefix("Power Out ")
@@ -254,14 +241,19 @@ def _set_canvas_position(node, x, y):
     node.location = (x - parent_x, y - parent_y - getattr(node, "collapse_offset", 0.0))
 
 
+def _node_widget_metrics():
+    system = bpy.context.preferences.system
+    scale = system.ui_scale or 1.0
+    widget_unit = int(18 * scale + 0.5) + int(2 * (system.pixel_size or 1))
+    return scale, widget_unit
+
+
 def _collapsed_geometry(node):
     sockets_per_side = max(
         sum(socket.enabled and not socket.hide for socket in sockets)
         for sockets in (node.inputs, node.outputs)
     )
-    system = bpy.context.preferences.system
-    scale = system.ui_scale or 1.0
-    widget_unit = int(18 * scale + 0.5) + 2 * (system.pixel_size or 1.0)
+    scale, widget_unit = _node_widget_metrics()
     # Blender 5 uses rectangular collapsed nodes. Older versions use a pill.
     if bpy.app.version >= (5, 0, 0):
         half_height = widget_unit * (max(sockets_per_side, 2) / 4 + 0.2)
@@ -608,6 +600,8 @@ def _sync_scene_graph(scene):
 
 
 def _sync_open_editors():
+    from . import hover
+
     windows = bpy.context.window_manager.windows
     view_layers = {window.scene: window.view_layer for window in windows}
     active_window = bpy.context.window
@@ -615,11 +609,13 @@ def _sync_open_editors():
         view_layers[active_window.scene] = active_window.view_layer
 
     graphs = {}
+    power_windows = set()
     for window in windows:
         for area in window.screen.areas:
             space = area.spaces.active
             if not _is_power_editor(space):
                 continue
+            power_windows.add(window)
             scene = window.scene
             if scene not in graphs:
                 tree, changed = _sync_scene_graph(scene)
@@ -640,6 +636,7 @@ def _sync_open_editors():
         del _scene_selections[tree_id]
     for tree_id in _output_load_signatures.keys() - visible_trees:
         del _output_load_signatures[tree_id]
+    hover.clear_closed_editor(power_windows)
     return 0.5 if graphs else None
 
 
