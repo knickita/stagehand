@@ -7159,6 +7159,84 @@
                     "allowrotations": "none"
                 }
             ]
+        },
+        {
+            "name": "litecQX30-curvadiametro200cm",
+            "uniqueId": 86,
+            "mesh3d": "Models/litecQX30-curvadiametro200cm",
+            "tags": [
+                "structure",
+                "truss"
+            ],
+            "links": [
+                {
+                    "posdir": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071068286895752,
+                        0.0
+                    ],
+                    "displayradius": 0.1,
+                    "type": 0,
+                    "allowrotations": "90"
+                },
+                {
+                    "posdir": [
+                        0.855,
+                        0.0,
+                        0.855,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.1,
+                    "type": 0,
+                    "allowrotations": "90"
+                }
+            ]
+        },
+        {
+            "name": "litecQX30-curvadiametro400cm",
+            "uniqueId": 87,
+            "mesh3d": "Models/litecQX30-curvadiametro400cm",
+            "tags": [
+                "structure",
+                "truss"
+            ],
+            "links": [
+                {
+                    "posdir": [
+                        0.0,
+                        0.0,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071068286895752,
+                        0.0
+                    ],
+                    "displayradius": 0.1,
+                    "type": 0,
+                    "allowrotations": "90"
+                },
+                {
+                    "posdir": [
+                        1.855,
+                        0.0,
+                        1.855,
+                        0.0,
+                        0.0,
+                        -0.7071068286895752,
+                        0.7071067094802856
+                    ],
+                    "displayradius": 0.1,
+                    "type": 0,
+                    "allowrotations": "90"
+                }
+            ]
         }
     ],
     "variants": [
