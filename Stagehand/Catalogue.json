@@ -7166,7 +7166,8 @@
             "mesh3d": "Models/litecQX30-curvadiametro200cm",
             "tags": [
                 "structure",
-                "truss"
+                "truss",
+                "truss-special"
             ],
             "links": [
                 {
@@ -7205,7 +7206,8 @@
             "mesh3d": "Models/litecQX30-curvadiametro400cm",
             "tags": [
                 "structure",
-                "truss"
+                "truss",
+                "truss-special"
             ],
             "links": [
                 {

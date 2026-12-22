@@ -318,6 +318,19 @@ def _has_tag(obj, tag_name):
     return tag_name in _object_tags(obj)
 
 
+def _is_special_truss_object(obj):
+    if _has_tag(obj, "truss-special"):
+        return True
+    stagehand = getattr(obj, "stagehand", None)
+    if stagehand is None or not getattr(stagehand, "is_stagehand_object", False):
+        return False
+    # Existing .blend instances may still carry the old catalogue tags.
+    from . import LoadCatalogue
+
+    asset = LoadCatalogue.CATALOGUE_BY_ID.get(int(getattr(stagehand, "asset_id", 0)), {})
+    return any(str(tag).strip().lower() == "truss-special" for tag in asset.get("tags", ()))
+
+
 def _stagehand_catalogue_name(obj):
     stagehand = getattr(obj, "stagehand", None)
     if stagehand is not None and getattr(stagehand, "is_stagehand_object", False):
@@ -558,14 +571,57 @@ def _segment_key(objects):
 
 
 class _StructureSegment(list):
-    def __init__(self, objects, quote_axis=None, quote_end_offset=0.0, is_overall=False):
+    def __init__(self, objects, quote_axis=None, quote_end_offset=0.0, is_overall=False, is_individual_truss=False):
         super().__init__(objects)
         self.quote_axis = quote_axis
         self.quote_end_offset = quote_end_offset
         self.is_overall = is_overall
+        self.is_individual_truss = is_individual_truss
 
 
-def _build_truss_segments(truss_objects):
+def _with_truss_dimension_chains(segments, objects, rotation):
+    if any(not _is_truss_object(obj) for obj in objects):
+        return segments
+    by_uid = {_object_uid(obj): obj for obj in objects}
+    visible_uids = set(by_uid)
+    neighbors = {uid: {_object_uid(other) for other in _connected_truss_neighbors(obj, visible_uids)}
+                 for uid, obj in by_uid.items()}
+    member_axes = {uid: _truss_quote_axis([obj], rotation) for uid, obj in by_uid.items()
+                   if not _is_truss_joint_object(obj)}
+    chains = {}
+    for axis in ("X", "Y", "Z"):
+        unvisited = {uid for uid, obj in by_uid.items()
+                     if member_axes.get(uid) == axis or _is_truss_joint_object(obj)}
+        while unvisited:
+            start = min(unvisited)
+            pending, component = [start], set()
+            while pending:
+                uid = pending.pop()
+                if uid not in unvisited:
+                    continue
+                unvisited.remove(uid)
+                component.add(uid)
+                pending.extend(neighbors[uid] & unvisited)
+            key = (axis, tuple(sorted(component)))
+            for uid in component:
+                chains[(uid, axis)] = key
+    result = []
+    for segment in segments:
+        if not isinstance(segment, _StructureSegment):
+            segment = _StructureSegment(segment)
+        axis = segment.quote_axis or _truss_quote_axis(segment, rotation)
+        segment.dimension_chain = chains.get((_object_uid(segment[0]), axis))
+        result.append(segment)
+    return result
+
+
+def _build_truss_segments(truss_objects, individual_truss_dimensions=False):
+    regular_objects = [obj for obj in truss_objects if not _is_special_truss_object(obj)]
+    if len(regular_objects) != len(truss_objects):
+        # A curved member is a boundary, not a metre of straight truss or a
+        # bridge between the straight components on either side of the curve.
+        return [segment for group in _connected_truss_groups(regular_objects)
+                for segment in _build_truss_segments(group, individual_truss_dimensions)]
     visible_truss_uids = {_object_uid(obj) for obj in truss_objects}
     truss_joint_objects = [obj for obj in truss_objects if _is_truss_joint_object(obj)]
     structure_rotation = _structure_rotation(truss_objects)
@@ -584,6 +640,10 @@ def _build_truss_segments(truss_objects):
             )
         else:
             segments.append([joint])
+    if individual_truss_dimensions:
+        segments.extend(_StructureSegment([obj], is_individual_truss=True)
+                        for obj in truss_objects if not _is_truss_joint_object(obj))
+        return _with_truss_dimension_chains(segments, truss_objects, structure_rotation)
     seen_segments = set()
 
     for obj in truss_joint_objects:
@@ -633,7 +693,7 @@ def _build_truss_segments(truss_objects):
     if not segments and truss_objects:
         segments.append(list(truss_objects))
 
-    return segments
+    return _with_truss_dimension_chains(segments, truss_objects, structure_rotation)
 
 
 def _object_cardinal_axis(obj, structure_rotation, threshold=0.82):
@@ -815,16 +875,21 @@ def _build_tagged_axis_segments(structure_objects):
 
 
 @Connections.database_transaction()
-def _build_structure_segments(structure_objects):
+def _build_structure_segments(structure_objects, individual_truss_dimensions=False):
     structure_kind = _structure_kind(structure_objects[0]) if structure_objects else None
     if structure_kind == "layher":
         return _build_layher_segments(structure_objects)
+    if structure_kind == "truss" and any(_is_special_truss_object(obj) for obj in structure_objects):
+        return _build_truss_segments(structure_objects, individual_truss_dimensions)
 
     tagged_axis_segments = _build_tagged_axis_segments(structure_objects)
     if tagged_axis_segments is not None:
         return tagged_axis_segments
 
-    return _build_truss_segments(structure_objects)
+    return _build_truss_segments(
+        structure_objects,
+        individual_truss_dimensions=individual_truss_dimensions and structure_kind == "truss",
+    )
 
 
 def _connected_truss_groups(truss_objects):
@@ -1037,10 +1102,8 @@ def _same_projected_dimension(axis_dimension, other_dimension, tolerance):
     if abs(axis_dimension["value"] - other_dimension["value"]) > tolerance:
         return False
 
-    p1 = axis_dimension["p1"]
-    p2 = axis_dimension["p2"]
-    other_p1 = other_dimension["p1"]
-    other_p2 = other_dimension["p2"]
+    p1, p2 = axis_dimension.get("centerline", (axis_dimension["p1"], axis_dimension["p2"]))
+    other_p1, other_p2 = other_dimension.get("centerline", (other_dimension["p1"], other_dimension["p2"]))
     return (
         _same_projected_point(p1, other_p1, tolerance)
         and _same_projected_point(p2, other_p2, tolerance)
@@ -1194,6 +1257,10 @@ def _build_dimension_candidates(structure_segments, structure_rotation, color=PD
         span_override = _layher_center_span(segment_objects, axis, structure_rotation, local_box["origin"])
         value = (span_override[1] - span_override[0]) if span_override is not None else dimensions[axis_index]
         quote_end_offset = max(0.0, float(getattr(segment_objects, "quote_end_offset", 0.0)))
+        is_individual_truss = bool(getattr(segment_objects, "is_individual_truss", False))
+        if is_individual_truss:
+            obj = segment_objects[0]
+            value = _object_local_z_length(obj) * (obj.matrix_world.to_3x3() @ Vector((0, 0, 1))).length
         if quote_end_offset > 0.0:
             if span_override is None:
                 span_override = (
@@ -1221,20 +1288,23 @@ def _build_dimension_candidates(structure_segments, structure_rotation, color=PD
             "is_overall": bool(getattr(segment_objects, "is_overall", False)),
             "is_joint": len(segment_objects) == 1 and _is_truss_joint_object(segment_objects[0]),
             "anchor_to_legs": axis == "Z" and quote_end_offset > 0.0,
+            "is_individual_truss": is_individual_truss,
+            "dimension_chain": getattr(segment_objects, "dimension_chain", None),
         })
 
     return candidates
 
 
 @Connections.database_transaction()
-def _build_general_dimension_candidates(objects):
+def _build_general_dimension_candidates(objects, individual_truss_dimensions=False):
     candidates = []
     structure_objects = [obj for obj in objects if _is_structure_object(obj)]
     for group_index, group in enumerate(_connected_structure_groups(structure_objects)):
         rotation = _structure_rotation(group)
         group_min, group_max = _world_box(group)
         group_center = (group_min + group_max) * 0.5
-        segments = _build_structure_segments(group)
+        segments = (_build_structure_segments(group, individual_truss_dimensions=True)
+                    if individual_truss_dimensions else _build_structure_segments(group))
         for candidate in _build_dimension_candidates(
             segments, rotation, color=_structure_dimension_color(group_index),
         ):
@@ -1250,6 +1320,10 @@ def _build_general_dimension_candidates(objects):
 
 def _project_dimension_candidate(dimension_candidate, camera_rotation, center, structure_rotation, assembly_projected_center):
     axis = dimension_candidate["axis"]
+    if dimension_candidate.get("is_individual_truss"):
+        # Measure the actual member's local Z, even for an inclined module.
+        axis = "Z"
+        structure_rotation = dimension_candidate["segment"][0].matrix_world.to_quaternion().to_matrix()
     if dimension_candidate.get("is_perimeter"):
         a, b = dimension_candidate["world_edge"]
         p1, p2 = (_camera_point(camera_rotation, center, point) for point in (a, b))
@@ -1340,6 +1414,8 @@ def _project_dimension_candidate(dimension_candidate, camera_rotation, center, s
         "world_axis": world_axis,
         "world_span": (local_world_point(span_start).dot(world_axis),
                        local_world_point(span_end).dot(world_axis)),
+        "centerline": tuple(_camera_point(camera_rotation, center, local_world_point(point))
+                            for point in (span_start, span_end)),
     }
 
 
@@ -1402,17 +1478,17 @@ def _projected_dimension_preference_key(projected_dimension):
 def _projected_dimensions_are_redundant(first_dimension, second_dimension, tolerance, view_name=None):
     first_candidate = first_dimension["candidate"]
     second_candidate = second_dimension["candidate"]
+    if abs(first_dimension["value"] - second_dimension["value"]) > tolerance:
+        return False
+    # Distinct front/back members can carry the same information in this view.
+    # Entity identity must not prevent eliminating those projected duplicates.
+    if _same_projected_dimension(first_dimension, second_dimension, tolerance):
+        return True
     if first_candidate.get("is_perimeter") or second_candidate.get("is_perimeter"):
-        return (abs(first_dimension["value"] - second_dimension["value"]) <= tolerance
-                and _same_projected_dimension(first_dimension, second_dimension, tolerance))
+        return False
     if first_candidate.get("is_joint") or second_candidate.get("is_joint"):
         if _segment_key(first_candidate["segment"]) != _segment_key(second_candidate["segment"]):
             return False
-    if abs(first_dimension["value"] - second_dimension["value"]) > tolerance:
-        return False
-
-    if _same_projected_dimension(first_dimension, second_dimension, tolerance):
-        return True
     if view_name == "Iso":
         # Depth changes screen-space midpoints, not the measured stations in 3D.
         alignment = first_dimension["world_axis"].dot(second_dimension["world_axis"])
@@ -1444,6 +1520,14 @@ def _projected_dimensions_are_redundant(first_dimension, second_dimension, toler
 
 def _remove_aligned_duplicate_dimensions(projected_dimensions, view_name=None):
     kept = []
+    parents = {}
+
+    def chain_root(key):
+        parents.setdefault(key, key)
+        while parents[key] != key:
+            parents[key] = parents[parents[key]]
+            key = parents[key]
+        return key
 
     for projected_dimension in sorted(
         projected_dimensions,
@@ -1453,19 +1537,27 @@ def _remove_aligned_duplicate_dimensions(projected_dimensions, view_name=None):
             dimension["candidate"]["index"],
         ),
     ):
-        if any(
-            _projected_dimensions_are_redundant(
-                projected_dimension,
-                kept_dimension,
-                DIMENSION_DUPLICATE_TOLERANCE,
-                view_name=view_name,
-            )
-            for kept_dimension in kept
-        ):
+        duplicate = next((other for other in kept if _projected_dimensions_are_redundant(
+            projected_dimension, other, DIMENSION_DUPLICATE_TOLERANCE, view_name=view_name,
+        )), None)
+        if duplicate is not None:
+            first = projected_dimension["candidate"].get("dimension_chain")
+            second = duplicate["candidate"].get("dimension_chain")
+            if first is not None and second is not None and view_name != "Iso":
+                parents[chain_root(first)] = chain_root(second)
+                # Keep anchors on both equivalent runs: the shared side must
+                # not force a leader through the model to the hidden copy.
+                duplicate["edge_options"] = duplicate.get("edge_options", [(duplicate["p1"], duplicate["p2"])]) + projected_dimension.get(
+                    "edge_options", [(projected_dimension["p1"], projected_dimension["p2"])],
+                )
             continue
 
         kept.append(projected_dimension)
 
+    for dimension in kept:
+        key = dimension["candidate"].get("dimension_chain")
+        if key is not None:
+            dimension["dimension_chain"] = chain_root(key)
     return sorted(kept, key=lambda dimension: dimension["candidate"]["index"])
 
 
@@ -1496,9 +1588,10 @@ def _view_dimension_data(
         ):
             continue
         candidate_rotation = dimension_candidate.get("structure_rotation", structure_rotation)
-        projected_axis = camera_rotation.inverted() @ (
-            candidate_rotation @ _dimension_axis_vector(dimension_candidate["axis"])
-        )
+        world_axis = candidate_rotation @ _dimension_axis_vector(dimension_candidate["axis"])
+        if dimension_candidate.get("is_individual_truss"):
+            world_axis = _object_local_z_world_axis(dimension_candidate["segment"][0])
+        projected_axis = camera_rotation.inverted() @ world_axis
         if projected_axis.length_squared <= 0.000001 or abs(projected_axis.normalized().z) >= 0.97:
             continue
 
@@ -1853,10 +1946,13 @@ def _place_view_dimensions(dimension_data, scale):
             continue
         label = _format_dimension(axis["value"])
         group = axis["candidate"].get("structure_index", 0)
+        chain = axis.get("dimension_chain")
+        direction = _projected_dimension_direction(axis)
         features.append({
             "shortest_exit": dimension_data.get("view_name") == "Iso",
             "axis": axis,
             "group": group,
+            "chain": (group, chain, tuple(round(v, 4) for v in direction)) if chain is not None else None,
             "outward": tuple(axis["outward"])[:2] if "outward" in axis else None,
             "center": tuple(axis.get("center", dimension_data["center"]))[:2],
             "perimeter": ([tuple(axis["p1"])[:2], tuple(axis["p2"])[:2]]
@@ -2207,7 +2303,7 @@ def _object_truss_z_dimension(obj):
 
 
 def _is_truss_object_for_link_type(obj, link_type):
-    if not _is_truss_object(obj) or _is_truss_joint_object(obj):
+    if not _is_truss_object(obj) or _is_truss_joint_object(obj) or _is_special_truss_object(obj):
         return False
 
     for _index, link in Connections.iter_object_links(obj):
@@ -2371,6 +2467,7 @@ def _collect_structure_details(objects):
         "litec40_lengths": _collect_truss_length_entries(objects, StagehandLinkType.LITEC40),
         "cube30_types": _collect_cube_type_entries(objects, 9),
         "cube40_types": _collect_cube_type_entries(objects, 34),
+        "special_trusses": _collect_bom_entries([obj for obj in objects if _is_special_truss_object(obj)]),
         "fasteners": _collect_fastener_totals(objects),
     }
 
@@ -2468,7 +2565,7 @@ def _detail_page_streams(details):
         y = top_y - 7.0
         content = ["q"]
         if page_index == 1:
-            content.append(_pdf_text_line(18, left_x, y, "Dettagli Struttture"))
+            content.append(_pdf_text_line(18, left_x, y, "Dettagli Strutture"))
             y -= line_height + 10.0
 
     def finish_page():
@@ -2529,6 +2626,11 @@ def _detail_page_streams(details):
             add_line(f"- {entry['quantity']} da {entry['label']}")
     else:
         add_line("- Nessuna")
+
+    if details.get("special_trusses"):
+        add_line("Americane speciali", font_size=13, extra_gap=2.0, before_gap=8.0)
+        for entry in details["special_trusses"]:
+            add_line(f"- {entry['quantity']} x {_truncate_pdf_text(entry['name'], 100)}")
 
     add_line(f"{details['fasteners']['ovetti_tratte']} totale ovetti per le tratte", font_size=12, before_gap=8.0)
     add_line(
@@ -2807,6 +2909,7 @@ PDF_EXPORT_DEFAULTS = {
     "include_general_view": True,
     "include_general_dimensions": False,
     "include_dimensioned_views": True,
+    "individual_truss_dimensions": False,
 }
 
 
@@ -2864,6 +2967,11 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
         description="Include le quattro viste quotate di ogni struttura",
         default=PDF_EXPORT_DEFAULTS["include_dimensioned_views"],
     )
+    individual_truss_dimensions: bpy.props.BoolProperty(
+        name="Quota le americane singole",
+        description="Quota ogni modulo separatamente, senza sommare le americane collegate, in tutte le viste",
+        default=PDF_EXPORT_DEFAULTS["individual_truss_dimensions"],
+    )
 
     def draw(self, context):
         del context
@@ -2877,6 +2985,11 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
         general_dimensions_row.enabled = self.include_general_view
         general_dimensions_row.prop(self, "include_general_dimensions")
         column.prop(self, "include_dimensioned_views")
+        truss_dimensions_row = column.row()
+        truss_dimensions_row.enabled = self.include_dimensioned_views or (
+            self.include_general_view and self.include_general_dimensions
+        )
+        truss_dimensions_row.prop(self, "individual_truss_dimensions")
 
     def invoke(self, context, event):
         _restore_pdf_export_settings(self, context.scene)
@@ -3034,6 +3147,7 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
         )
         profiler = getattr(self, "_pdf_profiler", None)
         conversion_executor = getattr(self, "_pdf_conversion_executor", None)
+        individual_truss_dimensions = getattr(self, "individual_truss_dimensions", False)
         self._pdf_progress = progress
 
         original_camera = scene.camera
@@ -3126,7 +3240,9 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                     general_center, _general_dimensions = _object_bounds(visible_objects)
                     general_rotation = Matrix.Identity(3)
                     general_dimension_candidates = (
-                        _build_general_dimension_candidates(visible_objects)
+                        _build_general_dimension_candidates(
+                            visible_objects, individual_truss_dimensions=individual_truss_dimensions,
+                        )
                         if self.include_general_dimensions
                         else []
                     )
@@ -3180,7 +3296,9 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                         profiler.count("line objects", len(temporary_line_objects))
                     structure_started_at = time.perf_counter()
                     group_center, _group_dimensions = _object_bounds(group_objects)
-                    group_segments = _build_structure_segments(group_objects) if group_objects else []
+                    group_segments = _build_structure_segments(
+                        group_objects, individual_truss_dimensions=individual_truss_dimensions,
+                    ) if group_objects else []
                     group_rotation = _structure_rotation(group_objects)
                     group_dimension_candidates = _build_dimension_candidates(
                         group_segments, group_rotation,

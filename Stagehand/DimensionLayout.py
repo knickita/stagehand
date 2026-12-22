@@ -147,8 +147,34 @@ def pair_conflicts(first, second):
                      for s in lines['main'] + lines['extensions'])
         count += sum(segments_cross(a, b)
                      for a in lines['main'][:1] for b in other['extensions'])
-    count += sum(segments_intersect(a, b)
-                 for a in first['main'] for b in second['main'])
+    chain = first.get('feature', {}).get('chain')
+    shared = []
+    if chain is not None and chain == second.get('feature', {}).get('chain') and first['main'] and second['main']:
+        shared = [p for p in first['main'][0] if any(math.dist(p, q) < 1e-5 for q in second['main'][0])]
+
+    def main_intersects(i, a, j, b):
+        if not segments_intersect(a, b):
+            return False
+        if shared and i == j == 0:
+            direction = sub(a[1], a[0])
+            length = math.hypot(*direction)
+            direction = mul(direction, 1.0 / length)
+            intervals = [(min(dot(p, direction) for p in edge), max(dot(p, direction) for p in edge))
+                         for edge in (a, b)]
+            if min(end for start, end in intervals) - max(start for start, end in intervals) > 1e-5:
+                return True
+        for p in shared:
+            if ((i > 0 or any(math.dist(p, q) < 1e-5 for q in a))
+                    and (j > 0 or any(math.dist(p, q) < 1e-5 for q in b))
+                    and abs(cross(*a, p)) < 1e-5 and abs(cross(*b, p)) < 1e-5
+                    and bounds_overlap(bounds(a), (*p, *p), 1e-5)
+                    and bounds_overlap(bounds(b), (*p, *p), 1e-5)):
+                # Consecutive dimensions legitimately share a datum and tick.
+                return False
+        return True
+
+    count += sum(main_intersects(i, a, j, b)
+                 for i, a in enumerate(first['main']) for j, b in enumerate(second['main']))
     return count
 
 
@@ -226,7 +252,7 @@ def place_dimensions(features, obstacles, text_size, *, refinement_budget=50000)
                 placement['preference'] = placement['offset'] / step + (0.3 if side < 0 else 0)
                 placement['side'] = side
                 choices.append(placement)
-        if feature.get('shortest_exit'):
+        if feature.get('shortest_exit') and feature.get('chain') is None:
             # Choose the nearest unobstructed exit before resolving annotation
             # conflicts. Otherwise one crossing can send a leader across the model.
             exits = {side: min((c for c in choices if c['side'] == side),
@@ -244,6 +270,31 @@ def place_dimensions(features, obstacles, text_size, *, refinement_budget=50000)
                        for c in sorted((c for c in choices if c['side'] == side),
                                        key=lambda c: (c['object_hits'], c['extension_hits'], c['preference']))[:12]]
         alternatives.append(choices)
+
+    chains = {}
+    for i, choices in enumerate(alternatives):
+        key = choices[0]['feature'].get('chain')
+        if key is not None:
+            chains.setdefault(key, []).append(i)
+    for indices in chains.values():
+        reference = alternatives[indices[0]][0]['normal']
+
+        def side_choices(i, sign):
+            return [c for c in alternatives[i] if dot(c['normal'], reference) * sign > 0]
+
+        def chain_side_score(sign):
+            nearest = [min(side_choices(i, sign), key=lambda c: (
+                c['object_hits'], c['extension_hits'], c['offset'],
+            )) for i in indices]
+            return (sum(c['object_hits'] for c in nearest),
+                    sum(c['extension_hits'] for c in nearest),
+                    sum(c['offset'] for c in nearest), 0 if sign == 1 else 1)
+
+        # Select a common geometric exit before resolving annotation conflicts.
+        # A local label conflict must never split a run across opposite sides.
+        sign = min((1, -1), key=chain_side_score)
+        for i in indices:
+            alternatives[i] = side_choices(i, sign)
 
     conflict_cache = {}
 

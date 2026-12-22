@@ -63,6 +63,51 @@ class DimensionLayoutTests(unittest.TestCase):
         self.assertEqual(conflicts, 0)
         self.assertEqual(len(placements), 3)
 
+    def test_connected_chain_including_cube_uses_one_side_and_lane(self):
+        perimeter = [(-5, -2), (5, -2), (5, 2.4), (-5, 2.4)]
+        features = [self.feature(a, b, width=.6, perimeter=perimeter) for a, b in (
+            ((-4, 0), (-.4, 0)), ((-.4, 2.4), (0, 2.4)),
+            ((0, 0), (3.5, 0)), ((3.5, 0), (5, 0)),
+        )]
+        for feature in features:
+            feature['chain'] = ('frame', 'horizontal')
+            feature['shortest_exit'] = True
+        features[1]['text_width'] = .2
+        placements, conflicts = layout.place_dimensions(features, [perimeter], .15)
+        self.assertTrue(all(p['normal'][1] > 0 for p in placements))
+        self.assertEqual(conflicts, 0)
+        self.assertAlmostEqual(max(p['main'][0][0][1] for p in placements),
+                               min(p['main'][0][0][1] for p in placements))
+
+    def test_shared_chain_ticks_are_not_false_crossings(self):
+        a = self.feature((0, 0), (2, 0), width=.5)
+        b = self.feature((2, 0), (5, 0), width=.5)
+        a['chain'] = b['chain'] = 'same run'
+        first = layout._placement(a, a['edges'][0], (0, 1), 1, .2)
+        second = layout._placement(b, b['edges'][0], (0, 1), 1, .2)
+        self.assertEqual(layout.pair_conflicts(first, second), 0)
+        b['chain'] = 'other run'
+        self.assertGreater(layout.pair_conflicts(first, second), 0)
+
+    def test_grouping_does_not_hide_overlapping_dimension_lines(self):
+        a = self.feature((0, 0), (3, 0), width=.1)
+        b = self.feature((0, 0), (2, 0), width=.1)
+        a['chain'] = b['chain'] = 'same run'
+        first = layout._placement(a, a['edges'][0], (0, 1), 1, .2)
+        second = layout._placement(b, b['edges'][0], (0, 1), 1, .2)
+        self.assertGreater(layout.pair_conflicts(first, second), 0)
+
+    def test_grouped_dimensions_can_share_the_opposite_side_when_blocked(self):
+        perimeter = [(-5, -2), (5, -2), (5, 2), (-5, 2)]
+        features = [self.feature((-4, 1.9), (0, 1.9), width=.5, perimeter=perimeter),
+                    self.feature((0, 1.9), (4, 1.9), width=.5, perimeter=perimeter)]
+        for feature in features:
+            feature['chain'] = 'blocked roof'
+        roof = [(-6, 2.01), (6, 2.01), (6, 20), (-6, 20)]
+        placements, conflicts = layout.place_dimensions(features, [perimeter, roof], .2)
+        self.assertTrue(all(p['normal'][1] < 0 for p in placements))
+        self.assertEqual(conflicts, 0)
+
     def test_empty_and_degenerate_dimensions(self):
         self.assertEqual(layout.place_dimensions([], [], .3), ([], 0))
         self.assertEqual(layout.place_dimensions([self.feature((0, 0), (0, 0))], [], .3), ([], 0))
