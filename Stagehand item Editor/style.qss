@@ -1,0 +1,46 @@
+QWidget {
+    background: #202834;
+    color: #e4ecf5;
+    font: 10pt "Segoe UI";
+    selection-background-color: #256c72;
+    selection-color: white;
+}
+#bar, #bar QLabel { background: #111923; }
+QLabel#section { color: #72dfce; font-weight: 700; }
+QLabel#help { color: #afbecf; font-size: 9pt; }
+QPushButton, QLineEdit, QComboBox, QDoubleSpinBox, QPlainTextEdit {
+    padding: 5px 7px;
+    background: #151d27;
+    border: 1px solid #3a485a;
+    border-radius: 5px;
+    min-height: 19px;
+}
+QLineEdit:focus, QComboBox:focus, QDoubleSpinBox:focus, QPlainTextEdit:focus {
+    border-color: #57d2bf;
+}
+QPushButton { background: #2e3b4b; padding: 5px 11px; font-weight: 600; }
+QPushButton:hover { background: #3c5166; }
+QPushButton:pressed { background: #182534; }
+QPushButton#primary { color: #102629; background: #6de0ca; border-color: #6de0ca; }
+QPushButton#primary:hover { background: #94f5df; }
+QPushButton#remove { color: #ffaba2; }
+QWidget:disabled, QPushButton#remove:disabled { color: #788493; }
+QSplitter::handle { background: #111923; width: 3px; }
+QScrollArea, QListWidget { border: none; }
+QListWidget::item { padding: 6px 5px; border-radius: 4px; }
+QListWidget::item:hover { background: #2b3948; }
+QListWidget::item:selected { background: #20494f; color: #9af4e5; }
+QScrollBar:vertical { width: 10px; background: #17212b; }
+QScrollBar::handle:vertical { background: #455668; border-radius: 4px; min-height: 24px; }
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical { height: 0px; }
+QScrollBar::add-page:vertical, QScrollBar::sub-page:vertical { background: none; }
+QComboBox QAbstractItemView { background: #243141; selection-background-color: #275b61; }
+QToolTip { color: #fafafa; background: #121b25; border: 1px solid #526478; padding: 4px; }
+QLabel#quaternion {
+    font: 10pt "Consolas";
+    color: #b7cde5;
+    background: #17212b;
+    border-radius: 4px;
+    padding: 5px;
+}
+QPushButton:checked { background: #215455; color: #9af4e5; border-color: #58bcaf; }

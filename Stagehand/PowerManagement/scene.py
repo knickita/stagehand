@@ -30,6 +30,7 @@ STRUCTURE_RESOLUTION = 0.25
 EDGE_RESOLUTION = 0.3
 DELTA_EXCESS = 10
 MAX_POWER_FOR_LINE = 3000
+POWER_LINE_LIMIT_PROPERTY = "stagehand_power_line_limit_watts"
 CABLE_ANCHOR_PLANE_PROPERTY = "stagehand_cable_anchor_plane"
 
 
@@ -975,9 +976,12 @@ def generate_power_solution(
     edge_resolution=EDGE_RESOLUTION,
     structure_resolution=STRUCTURE_RESOLUTION,
     delta_excess=DELTA_EXCESS,
-    max_power_for_line=MAX_POWER_FOR_LINE,
+    max_power_for_line=None,
     profiler=None,
 ):
+    if max_power_for_line is None:
+        max_power_for_line = getattr(context.scene, POWER_LINE_LIMIT_PROPERTY, MAX_POWER_FOR_LINE)
+
     warnings = []
     if profiler is not None:
         profiler.step("generate solution begin")

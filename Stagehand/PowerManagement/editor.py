@@ -19,7 +19,7 @@ from ..RegistrationUtils import (
     safe_unregister_class,
 )
 from .routing import outlet_load, visible_route_edges
-from .scene import is_power_supply, outlet_phase
+from .scene import MAX_POWER_FOR_LINE, POWER_LINE_LIMIT_PROPERTY, is_power_supply, outlet_phase
 
 
 TREE_TYPE = "StagehandPowerNodeTree"
@@ -767,7 +767,9 @@ class STAGEHAND_OT_select_power_equipment(bpy.types.Operator):
 def _draw_header(header, context):
     if not _is_power_editor(context.space_data):
         return
-    header.layout.operator("stagehand.generate_power_lines", icon='LINKED')
+    generation = header.layout.row(align=True)
+    generation.operator("stagehand.generate_power_lines", icon='LINKED')
+    generation.prop(context.scene, POWER_LINE_LIMIT_PROPERTY)
     row = header.layout.row(align=True)
     row.operator("stagehand.refresh_power_graph", icon='FILE_REFRESH')
     row.operator("stagehand.arrange_power_nodes", icon='ALIGN_JUSTIFY')
@@ -799,6 +801,17 @@ def register():
             SCENE_TREE_PROPERTY,
             bpy.props.PointerProperty(type=bpy.types.NodeTree),
         )
+        safe_define_property(
+            bpy.types.Scene,
+            POWER_LINE_LIMIT_PROPERTY,
+            bpy.props.IntProperty(
+                name="Line Limit (W)",
+                description="Maximum combined load in watts when grouping equipment on a single-phase power line",
+                default=MAX_POWER_FOR_LINE,
+                min=1,
+                options=set(),
+            ),
+        )
         safe_append_menu(bpy.types.NODE_HT_header, _draw_header)
         if _collapse_draw_handler is None:
             # Align the collapsed bounds before Blender draws the node and its sockets.
@@ -820,6 +833,7 @@ def unregister():
     _scene_selections.clear()
     _output_load_signatures.clear()
     safe_remove_menu(bpy.types.NODE_HT_header, _draw_header)
+    safe_remove_property(bpy.types.Scene, POWER_LINE_LIMIT_PROPERTY)
     safe_remove_property(bpy.types.Scene, SCENE_TREE_PROPERTY)
     for cls in reversed(classes):
         safe_unregister_class(cls)

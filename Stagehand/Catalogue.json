@@ -58,6 +58,34 @@
                     "displayradius": 0.05,
                     "type": 49,
                     "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        -0.2,
+                        0.32,
+                        -0.07,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "displayradius": 0.05,
+                    "type": 9,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        -0.2,
+                        0.32,
+                        -0.11,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "displayradius": 0.05,
+                    "type": 10,
+                    "allowrotations": "none"
                 }
             ],
             "watt": 900.0
@@ -93,11 +121,40 @@
                 ],
                 "sourceOffset": [
                     0.0,
-                    0.10,
+                    0.1,
                     0.26
                 ]
             },
-            "links": [],
+            "links": [
+                {
+                    "posdir": [
+                        0.05,
+                        0.8,
+                        0.08843610926617551,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "displayradius": 0.05,
+                    "type": 9,
+                    "allowrotations": "none"
+                },
+                {
+                    "posdir": [
+                        -0.05,
+                        0.8,
+                        0.08843610926617551,
+                        0.0,
+                        0.0,
+                        0.0,
+                        1.0
+                    ],
+                    "displayradius": 0.05,
+                    "type": 10,
+                    "allowrotations": "none"
+                }
+            ],
             "watt": 3200.0
         },
         {
@@ -4562,7 +4619,10 @@
             "name": "sixtema - gamba 70-120",
             "uniqueId": 44,
             "mesh3d": "Models/sixtema_leg_70_120",
-            "tags": ["structure", "structure-vertical"],
+            "tags": [
+                "structure",
+                "structure-vertical"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5386,7 +5446,10 @@
             "name": "selvoline - piantone 50cm",
             "uniqueId": 53,
             "mesh3d": "Models/selvoline_piantone_50cm",
-            "tags": ["structure", "structure-vertical"],
+            "tags": [
+                "structure",
+                "structure-vertical"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5506,7 +5569,9 @@
             "name": "selvoline - travetta senza innesti",
             "uniqueId": 54,
             "mesh3d": "Models/selvoline_travetta_senza_innesti",
-            "tags": ["structure"],
+            "tags": [
+                "structure"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5542,7 +5607,9 @@
             "name": "selvoline - travetta con innesti",
             "uniqueId": 55,
             "mesh3d": "Models/selvoline_travetta_con_innesti",
-            "tags": ["structure"],
+            "tags": [
+                "structure"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5606,7 +5673,9 @@
             "name": "selvoline - cavalla",
             "uniqueId": 56,
             "mesh3d": "Models/selvoline_cavalla",
-            "tags": ["structure"],
+            "tags": [
+                "structure"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5698,7 +5767,11 @@
             "name": "selvoline - tavola",
             "uniqueId": 57,
             "mesh3d": "Models/selvoline_tavola",
-            "tags": ["structure", "structure-horizontal", "selvoline-stage-deck"],
+            "tags": [
+                "structure",
+                "structure-horizontal",
+                "selvoline-stage-deck"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5720,7 +5793,9 @@
             "name": "selvoline - montante_doppio",
             "uniqueId": 58,
             "mesh3d": "Models/selvoline_montante_doppio",
-            "tags": ["structure"],
+            "tags": [
+                "structure"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5826,7 +5901,9 @@
             "name": "selvoline - montante_dx",
             "uniqueId": 59,
             "mesh3d": "Models/selvoline_montante_dx",
-            "tags": ["structure"],
+            "tags": [
+                "structure"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5890,7 +5967,9 @@
             "name": "selvoline - montante_sx",
             "uniqueId": 60,
             "mesh3d": "Models/selvoline_montante_sx",
-            "tags": ["structure"],
+            "tags": [
+                "structure"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5954,7 +6033,9 @@
             "name": "selvoline - mancorrente alto",
             "uniqueId": 61,
             "mesh3d": "Models/selvoline_mancorrente_alto",
-            "tags": ["structure"],
+            "tags": [
+                "structure"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -5990,7 +6071,9 @@
             "name": "selvoline - mancorrente centrale",
             "uniqueId": 62,
             "mesh3d": "Models/selvoline_mancorrente_centrale",
-            "tags": ["structure"],
+            "tags": [
+                "structure"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -6026,7 +6109,9 @@
             "name": "selvoline - battitacco",
             "uniqueId": 63,
             "mesh3d": "Models/selvoline_battitacco",
-            "tags": ["structure"],
+            "tags": [
+                "structure"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -6062,7 +6147,10 @@
             "name": "selvoline - piantone 150cm",
             "uniqueId": 64,
             "mesh3d": "Models/selvoline_piantone_150cm",
-            "tags": ["structure", "structure-vertical"],
+            "tags": [
+                "structure",
+                "structure-vertical"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -6208,7 +6296,10 @@
             "name": "sixtema - gamba 40-60",
             "uniqueId": 66,
             "mesh3d": "Models/sixtema_leg_40_60",
-            "tags": ["structure", "structure-vertical"],
+            "tags": [
+                "structure",
+                "structure-vertical"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -6230,7 +6321,10 @@
             "name": "sixtema - gamba 20-25",
             "uniqueId": 67,
             "mesh3d": "Models/sixtema_leg_20_25",
-            "tags": ["structure", "structure-vertical"],
+            "tags": [
+                "structure",
+                "structure-vertical"
+            ],
             "links": [
                 {
                     "posdir": [
@@ -6727,7 +6821,7 @@
                 "structure",
                 "truss"
             ],
-            "links": [                
+            "links": [
                 {
                     "posdir": [
                         0.0,
@@ -6996,7 +7090,7 @@
                     "posdir": [
                         0.072,
                         0.0,
-                        0.40,
+                        0.4,
                         0.0,
                         0.0,
                         -0.7071068286895752,
@@ -7012,7 +7106,7 @@
                     "posdir": [
                         0.072,
                         0.0,
-                        -0.10,
+                        -0.1,
                         0.0,
                         0.0,
                         -0.7071068286895752,
@@ -7068,7 +7162,7 @@
                     "posdir": [
                         0.072,
                         0.0,
-                        0.40,
+                        0.4,
                         0.0,
                         0.0,
                         -0.7071068286895752,
