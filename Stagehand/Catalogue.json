@@ -2200,7 +2200,8 @@
                     "width": 0.5
                 }
             ],
-            "watt": 150.0
+            "watt": 150.0,
+            "earthDispersion-mA": 1.8
         },
         {
             "name": "Ledwall Outdoor Yestech 4,8",
@@ -2311,7 +2312,8 @@
                     "width": 0.5
                 }
             ],
-            "watt": 120.0
+            "watt": 120.0,
+            "earthDispersion-mA": 1.8
         },
         {
             "name": "Ledwall Indoor Yestech 2,6",
@@ -2422,7 +2424,8 @@
                     "width": 0.5
                 }
             ],
-            "watt": 120.0
+            "watt": 120.0,
+            "earthDispersion-mA": 1.8
         },
         {
             "name": "Ledwall Outdoor Infiled 4,6 50x50cm",
@@ -2533,7 +2536,8 @@
                     "width": 0.5
                 }
             ],
-            "watt": 120.0
+            "watt": 120.0,
+            "earthDispersion-mA": 1.8
         },
         {
             "name": "Ledwall Outdoor Infiled 4,6 50x100cm",
@@ -2672,7 +2676,8 @@
                     "width": 1
                 }
             ],
-            "watt": 120.0
+            "watt": 240.0,
+            "earthDispersion-mA": 3.6
         },
         {
             "name": "Ledwall Outdoor Yestech 3,9 Angle Left",
@@ -2783,7 +2788,8 @@
                     "width": 0.5
                 }
             ],
-            "watt": 120.0
+            "watt": 150.0,
+            "earthDispersion-mA": 1.8
         },
         {
             "name": "Ledwall Outdoor Yestech 3,9 Angle Right",
@@ -2894,7 +2900,8 @@
                     "width": 0.5
                 }
             ],
-            "watt": 120.0
+            "watt": 150.0,
+            "earthDispersion-mA": 1.8
         },
         {
             "name": "litecQX40-29cm",

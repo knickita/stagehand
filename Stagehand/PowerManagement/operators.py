@@ -385,8 +385,6 @@ class STAGEHAND_OT_generate_power_lines(bpy.types.Operator):
         try:
             _normalize_cable_modifier_collections(context)
             profiler.step("normalize cable modifiers")
-            ProjectDatabase.clear_generated_powerlines()
-            profiler.step("clear generated powerline map")
             result = generate_power_solution(context, profiler=profiler)
             _obj, link_count, node_count, vertex_count, face_count = build_power_lines_mesh(
                 context,
@@ -430,7 +428,7 @@ class STAGEHAND_OT_generate_power_lines(bpy.types.Operator):
             return {'CANCELLED'}
 
         try:
-            refresh_power_graph(context)
+            refresh_power_graph(context, arrange_all=True)
         except (RuntimeError, ValueError) as exc:
             self.report({'WARNING'}, f"Power lines generated, but graph refresh failed: {exc}")
 

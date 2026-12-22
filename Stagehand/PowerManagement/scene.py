@@ -12,6 +12,7 @@ from ..AddStagehandObject import ensure_stagehand_link_uid, ensure_stagehand_uid
 from ..LinkTypes import (
     MONOPHASE_POWER_INPUT_LINK_TYPES,
     MONOPHASE_POWER_OUTPUT_LINK_TYPES,
+    POWER_LINK_TYPES,
     THREEPHASE_POWER_INPUT_LINK_TYPES,
     THREEPHASE_POWER_OUTPUT_LINK_TYPES,
     StagehandLinkType,
@@ -449,8 +450,32 @@ def _power_link_label(obj, link_index):
     return f"{obj.name_full} link {link_index + 1}"
 
 
+def _earth_dispersion_ma(obj):
+    asset = LoadCatalogue.CATALOGUE_BY_ID.get(obj.stagehand.asset_id, {})
+    return asset.get("earthDispersion-mA", 0)
+
+
 def _iter_power_input_nodes():
-    for obj in _iter_stagehand_objects():
+    objects = [
+        obj for obj in _iter_stagehand_objects()
+        if any(link.type in POWER_INPUT_TYPES for link in obj.stagehand.links)
+    ]
+    connections = ProjectDatabase.get_connections()
+    # Only direct mechanical connections between loads count. A shared
+    # truss or a power cable does not make two fixtures one assembly.
+    owners = {
+        link.uid: ensure_stagehand_uid(obj)
+        for obj in objects
+        for link in obj.stagehand.links
+        if link.type not in POWER_LINK_TYPES and link.uid in connections
+    }
+    neighbors = defaultdict(set)
+    for link_uid, owner in owners.items():
+        for partner in connections[link_uid]:
+            if partner in owners and owners[partner] != owner:
+                neighbors[owner].add(owners[partner])
+
+    for obj in objects:
         object_uid = ensure_stagehand_uid(obj)
         for link_index, link in enumerate(obj.stagehand.links):
             if int(link.type) not in POWER_INPUT_TYPES:
@@ -466,6 +491,9 @@ def _iter_power_input_nodes():
                 object_name=obj.name_full,
                 link_index=link_index,
                 link_type=int(link.type),
+                model=obj.stagehand.asset_id or obj.stagehand.catalogueName,
+                mechanical_neighbors=frozenset(neighbors[object_uid]),
+                earth_dispersion_ma=_earth_dispersion_ma(obj),
             )
 
 
@@ -510,6 +538,7 @@ def _iter_threephase_input_nodes():
             yield PowerInputNode(
                 position=tuple(position),
                 consumption=0,
+                earth_dispersion_ma=_earth_dispersion_ma(obj),
                 label=_power_link_label(obj, link_index),
                 object_uid=object_uid,
                 link_uid=ensure_stagehand_link_uid(link),
@@ -727,7 +756,8 @@ def _required_power_line_ids(solver):
     return tuple(sorted(
         line_id
         for line_id, consumption in solver.power_lines_consumption.items()
-        if int(consumption) > 0 and _line_destination_nodes(solver, line_id)
+        if (consumption > 0 or solver.power_lines_dispersion_ma[line_id] > 0)
+        and _line_destination_nodes(solver, line_id)
     ))
 
 
@@ -1109,7 +1139,7 @@ def generate_power_solution(
     power_nodes = [PowerInputNode(starting_position, 0, starting_label)]
     input_power_nodes = list(_iter_power_input_nodes())
     inlet_counts = Counter(inlet.object_uid for inlet in (*input_power_nodes, *threephase_input_nodes))
-    monophase_consumers = {inlet.object_uid for inlet in input_power_nodes if inlet.consumption > 0}
+    monophase_consumers = {inlet.object_uid for inlet in input_power_nodes if inlet.has_load}
     relay_objects = {inlet.object_uid for inlet in input_power_nodes if inlet_counts[inlet.object_uid] == 1}
     power_16a_outputs = [
         outlet for outlet in monophase_outputs
@@ -1201,9 +1231,10 @@ def generate_power_solution(
     missing_16a_outputs = len(missing_line_ids)
     missing_threephase_outputs = len(missing_threephase_inputs)
     if missing_16a_outputs:
+        plugged_lines = len(required_line_ids) - missing_16a_outputs
         warnings.append(
             f"Missing {missing_16a_outputs} 16A output plug(s); "
-            f"plugged {len(assignments)} of {len(required_line_ids)} monophase power line(s)."
+            f"plugged {plugged_lines} of {len(required_line_ids)} monophase power line(s)."
         )
     if missing_threephase_outputs:
         warnings.append(
@@ -1224,12 +1255,12 @@ def generate_power_solution(
     positive_monophase_inputs = tuple(
         power_node
         for power_node in input_power_nodes
-        if power_node.link_uid and int(power_node.consumption) > 0
+        if power_node.link_uid and power_node.has_load
     )
     zero_watt_monophase_inputs = tuple(
         power_node
         for power_node in input_power_nodes
-        if power_node.link_uid and int(power_node.consumption) <= 0
+        if power_node.link_uid and not power_node.has_load
     )
     connected_monophase_inputs = tuple(
         power_node

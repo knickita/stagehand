@@ -1,7 +1,15 @@
 from collections import defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 import os
+
+
+MAX_EARTH_DISPERSION_MA = 30
+
+
+class PowerSolverError(RuntimeError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -14,10 +22,37 @@ class PowerInputNode:
     object_name: str = ""
     link_index: int = -1
     link_type: int = -1
+    model: int | str = ""
+    mechanical_neighbors: frozenset = frozenset()
+    earth_dispersion_ma: Decimal = Decimal(0)
+
+    def __post_init__(self):
+        # Preserve the decimal catalogue values when a sum is exactly 30 mA.
+        try:
+            dispersion = Decimal(str(self.earth_dispersion_ma))
+        except InvalidOperation as exc:
+            raise PowerSolverError(f"{self.label}: invalid earthDispersion-mA") from exc
+        if not dispersion.is_finite() or dispersion < 0:
+            raise PowerSolverError(f"{self.label}: invalid earthDispersion-mA")
+        if dispersion > MAX_EARTH_DISPERSION_MA:
+            raise PowerSolverError(
+                f"{self.label}: earth leakage of {dispersion} mA exceeds the "
+                f"{MAX_EARTH_DISPERSION_MA} mA limit for a single line."
+            )
+        object.__setattr__(self, "earth_dispersion_ma", dispersion)
+
+    @property
+    def has_load(self):
+        return self.consumption > 0 or self.earth_dispersion_ma > 0
 
 
-class PowerSolverError(RuntimeError):
-    pass
+@dataclass(frozen=True)
+class _PowerLine:
+    anchor: int
+    watts: int
+    nodes: frozenset
+    model: int | str
+    earth_dispersion_ma: Decimal
 
 
 def position_key(position):
@@ -48,6 +83,7 @@ class PowerSolver:
         self.edges = []
         self.power_nodes = []
         self.power_node_consumptions = {}
+        self.power_inputs = {}
         self.forward_distances = []
         self.start_node = 0
         self.max_power_for_line = int(max_power_for_line)
@@ -60,6 +96,7 @@ class PowerSolver:
         self.steiner_nodes = set()
 
         self.power_lines_consumption = {}
+        self.power_lines_dispersion_ma = {}
         self.power_lines_path = defaultdict(set)
         self.lines_patch = defaultdict(set)
         self.power_lines_per_node = {}
@@ -107,6 +144,7 @@ class PowerSolver:
 
         self.power_nodes = []
         self.power_node_consumptions = {}
+        self.power_inputs = {}
         for power_node in power_nodes:
             key = position_key(power_node.position)
             if key not in node_index:
@@ -114,6 +152,7 @@ class PowerSolver:
             power_node_index = node_index[key]
             self.power_nodes.append(power_node_index)
             self.power_node_consumptions[power_node_index] = int(power_node.consumption)
+            self.power_inputs[power_node_index] = power_node
 
         start_key = position_key(starting_node_position)
         if start_key not in node_index:
@@ -411,7 +450,7 @@ class PowerSolver:
             node
             for node in self.power_nodes
             if node != self.start_node
-            and self.power_node_consumptions.get(node, 0) > 0
+            and self.power_inputs[node].has_load
             and node not in reachable
         )
 
@@ -747,6 +786,7 @@ class PowerSolver:
 
     def _subdivide_power_lines(self):
         self.power_lines_consumption = {}
+        self.power_lines_dispersion_ma = {}
         self.power_lines_path = defaultdict(set)
         self.lines_patch = defaultdict(set)
 
@@ -761,53 +801,101 @@ class PowerSolver:
                     order.append((child, actual_node))
                     to_be_explored.append(child)
 
-        power_line_id = 0
-
-        for actual_node, parent_node in reversed(order):
-            if actual_node not in self.steiner_paths and actual_node != -1:
-                self.power_lines_consumption[power_line_id] = self.power_node_consumptions.get(actual_node, 0)
-                self.power_lines_path[power_line_id].add(actual_node)
-                self.lines_patch[actual_node].add(power_line_id)
-                power_line_id += 1
-            else:
-                to_be_merged = [
-                    (line, self.power_lines_consumption[line])
-                    for line in self.lines_patch.get(actual_node, ())
-                ]
-                to_be_merged.sort(key=lambda item: item[1], reverse=True)
-
-                index_a = 0
-                while index_a < len(to_be_merged):
-                    index_b = index_a + 1
-                    while index_b < len(to_be_merged):
-                        id_a = to_be_merged[index_a][0]
-                        id_b = to_be_merged[index_b][0]
-                        merged_consumption = (
-                            self.power_lines_consumption[id_a]
-                            + self.power_lines_consumption[id_b]
-                        )
-                        if merged_consumption > self.max_power_for_line:
-                            index_b += 1
-                            continue
-
-                        self.power_lines_consumption[id_a] = merged_consumption
-                        for node in list(self.power_lines_path[id_b]):
-                            self.power_lines_path[id_a].add(node)
-                            self.power_lines_path[id_b].discard(node)
-                            self.lines_patch[node].discard(id_b)
-                            self.lines_patch[node].add(id_a)
-
-                        self.power_lines_path.pop(id_b, None)
-                        self.power_lines_consumption.pop(id_b, None)
-                        self.lines_patch[actual_node].discard(id_b)
-                        to_be_merged.pop(index_b)
-                    index_a += 1
-
-            if parent_node == -1:
+        order.reverse()
+        lines = {}
+        attached = {}
+        for node, _ in order:
+            if node in self.steiner_paths:
                 continue
+            inlet = self.power_inputs.get(node)
+            line_id = len(lines) + len(attached)
+            line = _PowerLine(
+                node, self.power_node_consumptions.get(node, 0), frozenset({node}),
+                inlet.model if inlet else "",
+                inlet.earth_dispersion_ma if inlet else Decimal(0),
+            )
+            if inlet and inlet.mechanical_neighbors:
+                attached[line_id] = line
+            else:
+                lines[line_id] = line
 
-            for line in list(self.lines_patch.get(actual_node, ())):
-                self.lines_patch[parent_node].add(line)
+        # Complete each priority across the whole tree before allowing the next.
+        # Otherwise a mixed line can take a load before its peers reach the junction.
+        if attached:
+            lines.update(self._merge_lines(order, attached, self._mechanically_connected))
+        models = {line.model for line in lines.values()}
+        grouped = self._merge_lines(order, lines, self._same_model) if len(models) > 1 else lines
+        preferred = self._merge_lines(order, grouped)
+
+        # Keep mechanical groups intact. Relax model preference only for a
+        # strict reduction in the number of occupied outlets.
+        if len(grouped) < len(lines):
+            mixed = self._merge_lines(order, lines)
+            if self._outlet_count(mixed) < self._outlet_count(preferred):
+                preferred = mixed
+
+        for line_id, line in preferred.items():
+            self.power_lines_consumption[line_id] = line.watts
+            self.power_lines_dispersion_ma[line_id] = line.earth_dispersion_ma
+            self.power_lines_path[line_id].update(line.nodes)
+            for node in line.nodes:
+                self.lines_patch[node].add(line_id)
+        for node, parent in order:
+            if parent != -1:
+                self.lines_patch[parent].update(self.lines_patch[node])
+
+    @staticmethod
+    def _outlet_count(lines):
+        return sum(line.watts > 0 or line.earth_dispersion_ma > 0 for line in lines.values())
+
+    def _mechanically_connected(self, first, second):
+        return any(
+            self.power_inputs[b].object_uid in self.power_inputs[a].mechanical_neighbors
+            for a in first.nodes
+            for b in second.nodes
+        )
+
+    @staticmethod
+    def _same_model(first, second):
+        return bool(first.model) and first.model == second.model
+
+    def _merge_lines(self, order, lines, can_merge=None):
+        # A previously merged circuit enters the next pass at its common junction.
+        result = lines.copy()
+        pending = defaultdict(list)
+        for line_id, line in lines.items():
+            if line.watts < self.max_power_for_line:
+                pending[line.anchor].append(line_id)
+        for node, parent in order:
+            candidates = pending.pop(node, [])
+            candidates.sort(key=lambda key: (-result[key].watts, key))
+            for index, first_id in enumerate(candidates):
+                other = index + 1
+                first = result[first_id]
+                while other < len(candidates) and first.watts < self.max_power_for_line:
+                    second_id = candidates[other]
+                    second = result[second_id]
+                    watts = first.watts + second.watts
+                    dispersion = first.earth_dispersion_ma + second.earth_dispersion_ma
+                    if watts > self.max_power_for_line or dispersion > MAX_EARTH_DISPERSION_MA:
+                        other += 1
+                        continue
+                    if can_merge and not can_merge(first, second):
+                        other += 1
+                        continue
+                    first = _PowerLine(
+                        node, watts, first.nodes | second.nodes,
+                        first.model if first.model == second.model else "",
+                        dispersion,
+                    )
+                    result[first_id] = first
+                    del result[second_id]
+                    candidates.pop(other)
+                    # The new members may connect to an earlier skipped neighbour.
+                    other = index + 1
+                if parent != -1 and first.watts < self.max_power_for_line:
+                    pending[parent].append(first_id)
+        return result
 
     def _populate_power_lines_per_node(self):
         self.power_lines_per_node = {

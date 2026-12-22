@@ -1,8 +1,11 @@
+from time import monotonic
+
 import bpy
 from mathutils import Vector, Quaternion
 from .RegistrationUtils import safe_register_class, safe_remove_keymaps, safe_unregister_class
 
 addon_keymaps = []
+ACCELERATION_SECONDS = 1.0
 
 class FirstPersonLook(bpy.types.Operator):
     bl_idname = "view3d.fps_alt_wasd"
@@ -14,7 +17,9 @@ class FirstPersonLook(bpy.types.Operator):
             return {'CANCELLED'}
 
         prefs = get_prefs()
-        self.speed = prefs.speed
+        self.speed = prefs.speed * 0.2
+        self._start_speed = self._target_speed = 0.0
+        self._ramp_start = self._last_tick = monotonic()
         self.look_sens = prefs.look_sens
 
         self.rv3d = context.space_data.region_3d
@@ -45,6 +50,21 @@ class FirstPersonLook(bpy.types.Operator):
             self._timer = None
         context.window.cursor_modal_restore()
 
+    def _speed_at(self, now):
+        progress = min(1.0, (now - self._ramp_start) / ACCELERATION_SECONDS)
+        return self._start_speed + (self._target_speed - self._start_speed) * progress
+
+    def _update_motion(self, shift, now):
+        keys = self.keys
+        direction = Vector((keys["D"] - keys["A"], keys["E"] - keys["Q"], keys["S"] - keys["W"]))
+        target = self.speed * (12.0 if shift else 1.0) if direction.length_squared else 0.0
+        if target != self._target_speed:
+            # Clamp decreases immediately; only increases need a ramp.
+            self._start_speed = min(self._speed_at(now), target)
+            self._target_speed = target
+            self._ramp_start = now
+        return direction
+
     def modal(self, context, event):
         # Stop when Left Alt is released
         if event.type == 'LEFT_ALT' and event.value == 'RELEASE':
@@ -63,7 +83,11 @@ class FirstPersonLook(bpy.types.Operator):
                 return {'PASS_THROUGH'}
 
             self.keys[event.type] = (event.value != 'RELEASE')
+            self._update_motion(event.shift, monotonic())
             return {'RUNNING_MODAL'}
+
+        if event.type in {'LEFT_SHIFT', 'RIGHT_SHIFT'} and self.alt_held:
+            self._update_motion(event.shift, monotonic())
 
         # Mouse look (Invert Y + rotate around camera/eye position)
         if event.type == 'MOUSEMOVE':
@@ -127,23 +151,14 @@ class FirstPersonLook(bpy.types.Operator):
                 return {'RUNNING_MODAL'}
 
             rv3d = self.rv3d
-            dt = 1.0 / 60.0
-            spd = self.speed * (3.0 if event.shift else 1.0)
-
-            forward = rv3d.view_rotation @ Vector((0, 0, -1))
-            right   = rv3d.view_rotation @ Vector((1, 0, 0))
-            up      = rv3d.view_rotation @ Vector((0, 1, 0))  # local up
-
-            move = Vector((0, 0, 0))
-            if self.keys["W"]: move += forward
-            if self.keys["S"]: move -= forward
-            if self.keys["D"]: move += right
-            if self.keys["A"]: move -= right
-            if self.keys["E"]: move += up      # up
-            if self.keys["Q"]: move -= up      # down
+            now = monotonic()
+            dt = min(now - self._last_tick, 0.1)
+            self._last_tick = now
+            move = self._update_motion(event.shift, now)
 
             if move.length_squared != 0:
-                rv3d.view_location += move.normalized() * spd * dt
+                direction = rv3d.view_rotation @ move.normalized()
+                rv3d.view_location += direction * self._speed_at(now) * dt
 
             return {'RUNNING_MODAL'}
 

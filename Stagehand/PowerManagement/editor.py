@@ -240,6 +240,14 @@ def _collapsed_geometry(node):
     return top_offset, 2 * half_height / scale
 
 
+def _anchor_collapsed_node(node):
+    offset = _collapsed_geometry(node)[0] if node.hide else 0.0
+    correction = node.collapse_offset - offset
+    if abs(correction) > 0.001:
+        node.location.y += correction
+        node.collapse_offset = offset
+
+
 def _anchor_collapsed_nodes():
     space = bpy.context.space_data
     if not _is_power_editor(space):
@@ -248,13 +256,8 @@ def _anchor_collapsed_nodes():
     if tree is None or tree.library is not None:
         return
     for node in tree.nodes:
-        if node.bl_idname != NODE_TYPE:
-            continue
-        offset = _collapsed_geometry(node)[0] if node.hide else 0.0
-        correction = node.collapse_offset - offset
-        if abs(correction) > 0.001:
-            node.location.y += correction
-            node.collapse_offset = offset
+        if node.bl_idname == NODE_TYPE:
+            _anchor_collapsed_node(node)
 
 
 def _node_height(node):
@@ -418,7 +421,7 @@ def _update_power_status(tree, nodes):
     return changed
 
 
-def _update_tree(tree, equipment, cables):
+def _update_tree(tree, equipment, cables, *, arrange_all=False):
     existing = {}
     for node in list(tree.nodes):
         if node.bl_idname != NODE_TYPE:
@@ -472,14 +475,14 @@ def _update_tree(tree, equipment, cables):
             branches[key] = node
         elif key:
             tree.nodes.remove(node)
-    new_branches = set()
+    movable_branches = set(branches.values()) if arrange_all else set()
     for key in sorted(branch_keys):
         node = branches.get(key)
         if node is None:
             node = tree.nodes.new("NodeReroute")
             node[BRANCH_KEY] = key
             node.select = False
-            new_branches.add(node)
+            movable_branches.add(node)
         input_sockets[key, 0] = node.inputs[0]
         output_sockets[key, 0] = node.outputs[0]
 
@@ -496,11 +499,17 @@ def _update_tree(tree, equipment, cables):
     _update_output_loads(tree, equipment_nodes)
     if new_nodes:
         _scene_selections.pop(tree.as_pointer(), None)
+    if arrange_all:
+        positions = [_canvas_position(node) for node in existing.values()]
+        left = min((x for x, _ in positions), default=0)
+        top = max((y for _, y in positions), default=0)
+        _arrange_nodes(tree, equipment_nodes, left, top)
+    elif new_nodes:
         bounds = [(_canvas_position(node), _node_height(node)) for node in existing.values()]
         left = min((position[0] for position, _ in bounds), default=0)
         top = min((position[1] - height - NODE_ROW_GAP for position, height in bounds), default=0)
         _arrange_nodes(tree, new_nodes, left, top)
-    _place_junctions(tree, new_branches)
+    _place_junctions(tree, movable_branches)
 
 
 def _is_power_editor(space):
@@ -550,9 +559,9 @@ def _editable_scene_tree(scene, tree):
     return tree
 
 
-def _update_scene_graph(scene, tree, equipment):
+def _update_scene_graph(scene, tree, equipment, *, arrange_all=False):
     tree = _editable_scene_tree(scene, tree)
-    _update_tree(tree, equipment, _scene_cables(equipment))
+    _update_tree(tree, equipment, _scene_cables(equipment), arrange_all=arrange_all)
     tree["total_watts"] = sum(obj.stagehand.watt for obj in equipment)
     return tree
 
@@ -565,17 +574,17 @@ def _show_tree(context, tree):
     context.area.tag_redraw()
 
 
-def refresh_power_graph(context):
+def refresh_power_graph(context, *, arrange_all=False):
     scene = context.scene
     if scene is None or scene.library is not None:
         return
     tree = _scene_tree(scene)
     space = context.space_data
     in_power_editor = _is_power_editor(space)
-    if tree is None and not in_power_editor:
+    if tree is None and not in_power_editor and not arrange_all:
         return
 
-    tree = _update_scene_graph(scene, tree, _scene_equipment(scene))
+    tree = _update_scene_graph(scene, tree, _scene_equipment(scene), arrange_all=arrange_all)
     _sync_graph_selection(tree, context.view_layer)
     if in_power_editor:
         _show_tree(context, tree)
@@ -718,11 +727,13 @@ class STAGEHAND_OT_refresh_power_graph(bpy.types.Operator):
         return {'FINISHED'}
 
 
-class STAGEHAND_OT_arrange_power_nodes(bpy.types.Operator):
-    bl_idname = "stagehand.arrange_power_nodes"
-    bl_label = "Riorganizza nodi"
-    bl_description = "Disponi i nodi in modo compatto seguendo i collegamenti elettrici"
+class STAGEHAND_OT_set_power_nodes_collapsed(bpy.types.Operator):
+    bl_idname = "stagehand.set_power_nodes_collapsed"
+    bl_label = "Collapse or Expand Power Nodes"
+    bl_description = "Collapse or expand all equipment in the power graph"
     bl_options = {'UNDO'}
+
+    collapsed: bpy.props.BoolProperty(options={'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
@@ -735,12 +746,10 @@ class STAGEHAND_OT_arrange_power_nodes(bpy.types.Operator):
     def execute(self, context):
         scene = context.scene
         tree = _editable_scene_tree(scene, _scene_tree(scene))
-        nodes = [node for node in tree.nodes if node.bl_idname == NODE_TYPE]
-        positions = [_canvas_position(node) for node in nodes]
-        left = min(x for x, _ in positions)
-        top = max(y for _, y in positions)
-        _arrange_nodes(tree, nodes, left, top)
-        _place_junctions(tree, {node for node in tree.nodes if node.get(BRANCH_KEY)})
+        for node in tree.nodes:
+            if node.bl_idname == NODE_TYPE:
+                node.hide = self.collapsed
+                _anchor_collapsed_node(node)
         _show_tree(context, tree)
         return {'FINISHED'}
 
@@ -783,8 +792,8 @@ def _draw_header(header, context):
     generation.operator("stagehand.generate_power_lines", icon='LINKED')
     generation.prop(context.scene, POWER_LINE_LIMIT_PROPERTY)
     row = header.layout.row(align=True)
-    row.operator("stagehand.refresh_power_graph", icon='FILE_REFRESH')
-    row.operator("stagehand.arrange_power_nodes", icon='ALIGN_JUSTIFY')
+    row.operator("stagehand.set_power_nodes_collapsed", text="Collapse All", icon='TRIA_RIGHT').collapsed = True
+    row.operator("stagehand.set_power_nodes_collapsed", text="Expand All", icon='TRIA_DOWN').collapsed = False
     tree = context.space_data.node_tree
     if tree is None or "total_watts" not in tree:
         return
@@ -798,7 +807,7 @@ classes = (
     StagehandPowerNodeTree,
     StagehandPowerEquipmentNode,
     STAGEHAND_OT_refresh_power_graph,
-    STAGEHAND_OT_arrange_power_nodes,
+    STAGEHAND_OT_set_power_nodes_collapsed,
     STAGEHAND_OT_select_power_equipment,
 )
 
