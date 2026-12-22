@@ -203,6 +203,19 @@ class TrussExportSettingsTests(unittest.TestCase):
         operator = SimpleNamespace()
         self.ns['_restore_pdf_export_settings'](operator, {})
         self.assertFalse(operator.individual_truss_dimensions)
+        self.assertEqual(operator.dimension_mode, 'NUMERIC')
+
+    def test_color_mode_preserves_hidden_numeric_preferences(self):
+        scene = {}
+        operator = SimpleNamespace(**self.ns['PDF_EXPORT_DEFAULTS'])
+        operator.dimension_mode = 'COLORS'
+        operator.include_general_dimensions = True
+        operator.include_dimensioned_views = False
+        operator.individual_truss_dimensions = True
+        self.ns['_save_pdf_export_settings'](operator, scene)
+        restored = SimpleNamespace()
+        self.ns['_restore_pdf_export_settings'](restored, scene)
+        self.assertEqual(restored, operator)
 
     def test_option_is_saved_and_restored_with_other_export_settings(self):
         scene = {}

@@ -84,6 +84,32 @@ class SpecialTrussTests(unittest.TestCase):
         for asset_id in (86, 87):
             self.assertIn('truss-special', self.addon.LoadCatalogue.CATALOGUE_BY_ID[asset_id]['tags'])
 
+    def test_color_legend_groups_by_article_and_filters_each_page(self):
+        duplicate = self.object('Another curve', 1, asset_id=86)
+        other = self.object('Larger curve', 1, asset_id=87)
+        cube = self.object('Cube', .29, asset_id=9)
+        cube.stagehand.tags.add().value = 'structure-joint'
+        objects = self.objects + [duplicate, other, cube]
+        styles = self.pdf._truss_color_map(objects)
+        self.assertEqual(styles, self.pdf._truss_color_map(reversed(objects)))
+        self.assertEqual(styles[duplicate], styles[self.curve])
+        self.assertNotIn(cube, styles)
+        general = self.pdf._truss_legend(objects, styles)
+        self.assertEqual(len({color for name, color in general}), 4)
+        legend = self.pdf._truss_legend([self.curve, duplicate, cube], styles)
+        self.assertEqual(legend, [styles[self.curve]])
+        self.assertEqual(self.pdf._truss_legend([cube], styles), [])
+        views = dict.fromkeys(('Front', 'Left', 'Top', 'Iso'), {'width': 1200, 'height': 850})
+        stream, _ = self.pdf._page_content_stream(views, 'Test', [4, 5, 6, 7], legend)
+        self.assertIn('Legenda americane', stream)
+        self.assertEqual(stream.count(styles[self.curve][0]), 1)
+        self.assertNotIn(styles[other][0], stream)
+
+    def test_palette_does_not_repeat_after_initial_colors(self):
+        objects = [self.object(f'Member {i}', 1) for i in range(25)]
+        styles = self.pdf._truss_color_map(objects)
+        self.assertEqual(len({color for name, color in styles.values()}), len(objects))
+
     def test_existing_instances_with_old_tags_are_recognized_from_catalogue(self):
         self.assertNotIn('truss-special', self.pdf._object_tags(self.curve))
         self.assertTrue(self.pdf._is_special_truss_object(self.curve))

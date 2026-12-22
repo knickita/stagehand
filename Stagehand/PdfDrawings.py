@@ -51,6 +51,18 @@ BLACK = (0.0, 0.0, 0.0)
 OPAQUE_WHITE = (1.0, 1.0, 1.0, 1.0)
 PDF_LINE_COLOR = BLACK
 PDF_DIMENSION_COLOR = (0.0, 0.0, 1.0, 1.0)
+PDF_TRUSS_COLORS = (
+    (0.05, 0.42, 0.95),
+    (0.95, 0.22, 0.08),
+    (0.04, 0.72, 0.35),
+    (0.62, 0.20, 0.92),
+    (1.00, 0.67, 0.02),
+    (0.00, 0.74, 0.84),
+    (0.95, 0.10, 0.51),
+    (0.58, 0.75, 0.04),
+    (0.58, 0.28, 0.08),
+    (0.16, 0.18, 0.65),
+)
 PDF_STRUCTURE_DIMENSION_COLORS = (
     PDF_DIMENSION_COLOR,
     (0.0, 0.32, 0.08, 1.0),
@@ -1802,9 +1814,11 @@ def _restore_freestyle_settings(scene, view_layer, state):
             pass
 
 
-def _create_surface_material():
-    material = bpy.data.materials.new("Stagehand PDF White Surface")
-    material.diffuse_color = OPAQUE_WHITE
+def _create_surface_material(color=None):
+    name = "Stagehand PDF White Surface" if color is None else "Stagehand PDF Truss"
+    color = color or OPAQUE_WHITE
+    material = bpy.data.materials.new(name)
+    material.diffuse_color = color
     material.use_nodes = True
 
     nodes = material.node_tree.nodes
@@ -1812,7 +1826,7 @@ def _create_surface_material():
 
     output_node = nodes.new(type="ShaderNodeOutputMaterial")
     emission_node = nodes.new(type="ShaderNodeEmission")
-    emission_node.inputs["Color"].default_value = OPAQUE_WHITE
+    emission_node.inputs["Color"].default_value = color
     emission_node.inputs["Strength"].default_value = 1.0
     material.node_tree.links.new(emission_node.outputs["Emission"], output_node.inputs["Surface"])
 
@@ -1836,8 +1850,9 @@ def _create_dimension_material(color=PDF_DIMENSION_COLOR):
     return material
 
 
-def _create_line_render_objects(scene, objects, hidden_objects=None):
+def _create_line_render_objects(scene, objects, hidden_objects=None, object_materials=None):
     surface_material = _create_surface_material()
+    object_materials = object_materials or {}
     temporary_objects = []
     original_hide_render = []
     hidden_objects = hidden_objects or objects
@@ -1859,7 +1874,7 @@ def _create_line_render_objects(scene, objects, hidden_objects=None):
         line_obj.parent = None
         line_obj.matrix_world = obj.matrix_world.copy()
         line_obj.data.materials.clear()
-        line_obj.data.materials.append(surface_material)
+        line_obj.data.materials.append(object_materials.get(obj, surface_material))
         line_obj.hide_render = False
 
         scene.collection.objects.link(line_obj)
@@ -2025,6 +2040,7 @@ def _render_view(
     profile_label=None,
     allowed_dimension_candidate_indices=None,
     visible_dimension_candidate_indices=None,
+    color_mode=False,
 ):
     view_started_at = time.perf_counter()
     scene = context.scene
@@ -2036,7 +2052,8 @@ def _render_view(
     view_direction, view_up = _view_direction_and_up(view_name, structure_rotation)
     view_center = center.copy()
     _set_camera_view(scene, camera, view_center, objects, view_direction, view_up)
-    _expand_camera_for_dimensions(scene, camera)
+    if not color_mode:
+        _expand_camera_for_dimensions(scene, camera)
     layout_scale = camera.data.ortho_scale
     if profiler is not None:
         profiler.record_since("view setup", setup_started_at)
@@ -2273,6 +2290,32 @@ def _bom_entry_data(obj):
         "key": ("mesh", obj.name_full.casefold()),
         "name": obj.name_full,
     }
+
+
+def _truss_color_map(objects):
+    # Use the same article identity as the BOM, including catalogue variants.
+    articles = {}
+    keys = {}
+    for obj in objects:
+        if not _is_truss_object(obj) or _is_structure_joint_object(obj):
+            continue
+        entry = _bom_entry_data(obj)
+        keys[obj] = entry["key"]
+        articles[entry["key"]] = entry["name"]
+
+    styles = {}
+    for index, key in enumerate(sorted(articles, key=lambda k: (articles[k].casefold(), k))):
+        if index < len(PDF_TRUSS_COLORS):
+            color = PDF_TRUSS_COLORS[index]
+        else:
+            color = colorsys.hsv_to_rgb((index * 0.61803398875) % 1.0, 0.74, 0.78)
+        styles[key] = (articles[key], color)
+    return {obj: styles[key] for obj, key in keys.items()}
+
+
+def _truss_legend(objects, color_map):
+    return sorted({color_map[obj] for obj in objects if obj in color_map},
+                  key=lambda item: (item[0].casefold(), item[1]))
 
 
 def _collect_bom_entries(objects):
@@ -2708,7 +2751,34 @@ def _dimension_collision_bucket(direction, normal):
     return orientation, side
 
 
-def _page_content_stream(rendered_views, title, image_object_numbers):
+def _append_truss_legend(content, legend):
+    if not legend:
+        return 0.0
+    columns = 3
+    label_width = 112.0
+    cell_width = (PAGE_WIDTH - 2 * PAGE_MARGIN - label_width) / columns
+    rows = math.ceil(len(legend) / columns)
+    row_height = min(15.0, 180.0 / rows)
+    font_size = min(10.0, row_height * 0.7)
+    y = PAGE_HEIGHT - PAGE_MARGIN - 17.0
+    content.append(_pdf_text_line(font_size, PAGE_MARGIN, y, "Legenda americane"))
+    for index, (name, color) in enumerate(legend):
+        row, column = divmod(index, columns)
+        x = PAGE_MARGIN + label_width + column * cell_width
+        baseline = y - row * row_height
+        red, green, blue = color
+        # Keep the entire catalogue name, even for long custom articles.
+        size = min(font_size, (cell_width - 22.0) / max(1, len(name) * 0.65))
+        content.extend([
+            f"q {red:.4f} {green:.4f} {blue:.4f} rg",
+            f"{x:.2f} {baseline - 1:.2f} 11 {font_size:.2f} re f Q",
+            _pdf_text_line(round(size, 2), x + 16, baseline, name),
+        ])
+    # The first row already fits in the space below the page title.
+    return (rows - 1) * row_height
+
+
+def _page_content_stream(rendered_views, title, image_object_numbers, legend=None):
     labels = ("Front", "Left", "Top", "Iso")
     slot_width = (PAGE_WIDTH - (PAGE_MARGIN * 2.0) - PAGE_GUTTER) / 2.0
     slot_height = (PAGE_HEIGHT - (PAGE_MARGIN * 2.0) - TITLE_HEIGHT - PAGE_GUTTER) / 2.0
@@ -2721,6 +2791,7 @@ def _page_content_stream(rendered_views, title, image_object_numbers):
         "q",
         f"BT /F1 18 Tf 36 566 Td ({_pdf_escape(title)}) Tj ET",
     ]
+    slot_height -= _append_truss_legend(content, legend) / 2.0
 
     for index, label in enumerate(labels):
         column = index % 2
@@ -2749,7 +2820,8 @@ def _page_content_stream(rendered_views, title, image_object_numbers):
     return "\n".join(content), xobject_entries
 
 
-def _write_pdf(filepath, pages, title, page_titles=None, bom_entries=None, details_data=None, profiler=None):
+def _write_pdf(filepath, pages, title, page_titles=None, bom_entries=None, details_data=None, profiler=None,
+               page_legends=None):
     write_started_at = time.perf_counter()
     labels = ("Front", "Left", "Top", "Iso")
     object_entries = [None, None, None]
@@ -2810,6 +2882,7 @@ def _write_pdf(filepath, pages, title, page_titles=None, bom_entries=None, detai
             rendered_views,
             page_title,
             image_object_numbers,
+            legend=page_legends[page_index - 1] if page_legends else None,
         )
 
         page_object_numbers.append(page_object_number)
@@ -2907,6 +2980,7 @@ PDF_EXPORT_DEFAULTS = {
     "include_material_list": True,
     "include_truss_details": True,
     "include_general_view": True,
+    "dimension_mode": "NUMERIC",
     "include_general_dimensions": False,
     "include_dimensioned_views": True,
     "individual_truss_dimensions": False,
@@ -2919,6 +2993,9 @@ def _restore_pdf_export_settings(operator, scene):
         saved = {}
     for name, default in PDF_EXPORT_DEFAULTS.items():
         value = saved.get(name, default)
+        if name == "dimension_mode":
+            operator.dimension_mode = value if value in ("NUMERIC", "COLORS") else default
+            continue
         if not isinstance(value, (bool, int)) or value not in (0, 1):
             value = default
         setattr(operator, name, bool(value))
@@ -2927,7 +3004,7 @@ def _restore_pdf_export_settings(operator, scene):
 def _save_pdf_export_settings(operator, scene):
     # Scene custom properties survive add-on reloads and are stored in the .blend.
     scene[PDF_EXPORT_SETTINGS_KEY] = {
-        name: bool(getattr(operator, name)) for name in PDF_EXPORT_DEFAULTS
+        name: getattr(operator, name) for name in PDF_EXPORT_DEFAULTS
     }
 
 
@@ -2957,6 +3034,14 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
         description="Include le quattro viste generali dell'intera scena",
         default=PDF_EXPORT_DEFAULTS["include_general_view"],
     )
+    dimension_mode: bpy.props.EnumProperty(
+        name="Tipo di quota",
+        items=(
+            ('NUMERIC', "Numerico", "Disegna le misure delle strutture"),
+            ('COLORS', "Colori", "Colora le americane per articolo e aggiunge la legenda alle viste"),
+        ),
+        default=PDF_EXPORT_DEFAULTS["dimension_mode"],
+    )
     include_general_dimensions: bpy.props.BoolProperty(
         name="Disegna quote sulla vista generale",
         description="Disegna le quote di tutte le singole strutture nelle quattro viste generali",
@@ -2981,6 +3066,11 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
         column.prop(self, "include_material_list")
         column.prop(self, "include_truss_details")
         column.prop(self, "include_general_view")
+        layout.separator()
+        layout.prop(self, "dimension_mode")
+        if self.dimension_mode == 'COLORS':
+            return
+        column = layout.column(align=True)
         general_dimensions_row = column.row()
         general_dimensions_row.enabled = self.include_general_view
         general_dimensions_row.prop(self, "include_general_dimensions")
@@ -3006,11 +3096,12 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
             return {'CANCELLED'}
 
         _save_pdf_export_settings(self, context.scene)
+        include_structure_views = self.dimension_mode == 'COLORS' or self.include_dimensioned_views
         if not any((
             self.include_material_list,
             self.include_truss_details,
             self.include_general_view,
-            self.include_dimensioned_views,
+            include_structure_views,
         )):
             self.report({'ERROR'}, "Select at least one PDF section")
             return {'CANCELLED'}
@@ -3021,7 +3112,7 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
             return {'CANCELLED'}
 
         structure_groups = []
-        if self.include_dimensioned_views:
+        if include_structure_views:
             structure_objects = [obj for obj in visible_objects if _is_structure_object(obj)]
             structure_groups = _connected_structure_groups(structure_objects)
 
@@ -3147,6 +3238,7 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
         )
         profiler = getattr(self, "_pdf_profiler", None)
         conversion_executor = getattr(self, "_pdf_conversion_executor", None)
+        color_mode = getattr(self, "dimension_mode", "NUMERIC") == "COLORS"
         individual_truss_dimensions = getattr(self, "individual_truss_dimensions", False)
         self._pdf_progress = progress
 
@@ -3183,6 +3275,9 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
 
         rendered_pages = []
         page_titles = []
+        page_legends = []
+        truss_materials = {}
+        object_materials = {}
         temporary_line_objects = []
         surface_material = None
         original_hide_render = []
@@ -3211,6 +3306,12 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
 
             if render_page_count > 0:
                 render_config_started_at = time.perf_counter()
+                if color_mode:
+                    color_map = _truss_color_map(visible_objects)
+                    for obj, (_, color) in color_map.items():
+                        if color not in truss_materials:
+                            truss_materials[color] = _create_surface_material((*color, 1.0))
+                        object_materials[obj] = truss_materials[color]
                 scene.render.resolution_x = RENDER_WIDTH
                 scene.render.resolution_y = RENDER_HEIGHT
                 scene.render.resolution_percentage = 100
@@ -3232,6 +3333,7 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                         scene,
                         visible_objects,
                         visible_objects,
+                        object_materials=object_materials,
                     )
                     if profiler is not None:
                         profiler.record_since("line object setup", line_objects_started_at)
@@ -3243,7 +3345,7 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                         _build_general_dimension_candidates(
                             visible_objects, individual_truss_dimensions=individual_truss_dimensions,
                         )
-                        if self.include_general_dimensions
+                        if not color_mode and self.include_general_dimensions
                         else []
                     )
                     general_rendered_views = {}
@@ -3263,6 +3365,7 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                                 profiler=profiler,
                                 conversion_executor=conversion_executor,
                                 profile_label=f"general {view_name}",
+                                color_mode=color_mode,
                             )
                             progress.advance(message=f"Rendered general view: {view_name}")
                     finally:
@@ -3277,6 +3380,8 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                     if profiler is not None:
                         profiler.record_structure("general view", time.perf_counter() - general_view_started_at)
                     page_titles.append(general_page_title)
+                    if color_mode:
+                        page_legends.append(_truss_legend(visible_objects, color_map))
                     rendered_pages.append(general_rendered_views)
                     yield
 
@@ -3290,20 +3395,23 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                         scene,
                         group_objects,
                         visible_objects,
+                        object_materials=object_materials,
                     )
                     if profiler is not None:
                         profiler.record_since("line object setup", line_objects_started_at)
                         profiler.count("line objects", len(temporary_line_objects))
                     structure_started_at = time.perf_counter()
                     group_center, _group_dimensions = _object_bounds(group_objects)
-                    group_segments = _build_structure_segments(
-                        group_objects, individual_truss_dimensions=individual_truss_dimensions,
-                    ) if group_objects else []
                     group_rotation = _structure_rotation(group_objects)
-                    group_dimension_candidates = _build_dimension_candidates(
-                        group_segments, group_rotation,
-                        color=_structure_dimension_color(group_index - 1),
-                    )
+                    group_dimension_candidates = []
+                    if not color_mode:
+                        group_segments = _build_structure_segments(
+                            group_objects, individual_truss_dimensions=individual_truss_dimensions,
+                        )
+                        group_dimension_candidates = _build_dimension_candidates(
+                            group_segments, group_rotation,
+                            color=_structure_dimension_color(group_index - 1),
+                        )
                     if profiler is not None:
                         profiler.record_since("structure prep", structure_started_at)
                     rendered_views = {}
@@ -3325,6 +3433,7 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                                 profiler=profiler,
                                 conversion_executor=conversion_executor,
                                 profile_label=f"structure {group_index} {view_name}",
+                                color_mode=color_mode,
                             )
                             progress.advance(
                                 message=f"Rendered structure {group_index}/{len(structure_groups)}: {view_name}"
@@ -3341,6 +3450,8 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                     if profiler is not None:
                         profiler.record_structure(f"structure {group_index}", time.perf_counter() - structure_total_started_at)
                     page_titles.append(page_title)
+                    if color_mode:
+                        page_legends.append(_truss_legend(group_objects, color_map))
                     rendered_pages.append(rendered_views)
                     yield
             if profiler is not None:
@@ -3358,6 +3469,7 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
                 rendered_pages,
                 _project_name(),
                 page_titles=page_titles,
+                page_legends=page_legends,
                 bom_entries=bom_entries,
                 details_data=details_data,
                 profiler=profiler,
@@ -3372,6 +3484,7 @@ class STAGEHAND_OT_generate_pdf_drawings(bpy.types.Operator, ExportHelper):
             self._pdf_progress = None
             final_line_cleanup_started_at = time.perf_counter()
             _remove_line_render_objects(temporary_line_objects, surface_material, original_hide_render)
+            _remove_temporary_render_objects((), truss_materials.values())
             if profiler is not None:
                 profiler.record_since("final line cleanup", final_line_cleanup_started_at)
             restore_started_at = time.perf_counter()

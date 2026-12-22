@@ -1,8 +1,10 @@
-"""Test PDF raster colors without importing the Blender add-on."""
+"""Test PDF raster colors and the color-mode export controls."""
 
 import ast
 from pathlib import Path
+from types import SimpleNamespace
 import unittest
+from unittest.mock import Mock
 
 try:
     import numpy as np
@@ -31,6 +33,26 @@ def load_conversion_functions():
     namespace = {"np": np}
     exec(compile(ast.Module(body=nodes, type_ignores=[]), str(source_path), "exec"), namespace)
     return namespace
+
+
+class PdfColorMenuTests(unittest.TestCase):
+    def test_numeric_controls_only_appear_in_numeric_mode(self):
+        source = Path(__file__).with_name("PdfDrawings.py")
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        operator = next(n for n in tree.body if isinstance(n, ast.ClassDef)
+                        and n.name == "STAGEHAND_OT_generate_pdf_drawings")
+        draw = next(n for n in operator.body if isinstance(n, ast.FunctionDef) and n.name == "draw")
+        ns = {}
+        exec(compile(ast.Module(body=[draw], type_ignores=[]), str(source), "exec"), ns)
+        common = ["include_material_list", "include_truss_details", "include_general_view", "dimension_mode"]
+        numeric = ["include_general_dimensions", "include_dimensioned_views", "individual_truss_dimensions"]
+        for mode, expected in (("NUMERIC", common + numeric), ("COLORS", common)):
+            layout = Mock()
+            layout.column.return_value = layout.row.return_value = layout
+            settings = SimpleNamespace(layout=layout, dimension_mode=mode, include_general_view=True,
+                                       include_dimensioned_views=True)
+            ns["draw"](settings, None)
+            self.assertEqual([call.args[1] for call in layout.prop.call_args_list], expected)
 
 
 class PdfDrawingColorTests(unittest.TestCase):
