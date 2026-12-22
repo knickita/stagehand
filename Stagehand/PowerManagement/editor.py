@@ -266,6 +266,8 @@ def _node_height(node):
     width, height = node.dimensions
     if width > 0 and height > 0:
         return height * node.width / width
+    if node.bl_idname != NODE_TYPE:
+        return 96  # Audio node before its first draw.
     warning_height = 18 if node.missing_supply else 0
     return 72 + 20 * (len(node.inputs) + len(node.outputs)) + warning_height
 
@@ -630,13 +632,11 @@ def _sync_open_editors():
         view_layers[active_window.scene] = active_window.view_layer
 
     graphs = {}
-    power_windows = set()
     for window in windows:
         for area in window.screen.areas:
             space = area.spaces.active
             if not _is_power_editor(space):
                 continue
-            power_windows.add(window)
             scene = window.scene
             if scene not in graphs:
                 tree, changed = _sync_scene_graph(scene)
@@ -657,7 +657,7 @@ def _sync_open_editors():
         del _scene_selections[tree_id]
     for tree_id in _output_load_signatures.keys() - visible_trees:
         del _output_load_signatures[tree_id]
-    hover.clear_closed_editor(power_windows)
+    hover.clear_closed_editor()
     return 0.5 if graphs else None
 
 

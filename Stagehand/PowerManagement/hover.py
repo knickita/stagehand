@@ -6,6 +6,7 @@ from bpy.app.handlers import persistent
 from gpu_extras.batch import batch_for_shader
 from mathutils import Vector
 
+from .. import AudioManagement
 from ..RegistrationUtils import (
     safe_add_handler,
     safe_register_class,
@@ -14,6 +15,12 @@ from ..RegistrationUtils import (
     safe_unregister_class,
 )
 from . import editor
+
+
+MANAGEMENT_NODES = {
+    editor.TREE_TYPE: editor.NODE_TYPE,
+    AudioManagement.TREE_TYPE: AudioManagement.NODE_TYPE,
+}
 
 
 BOX_CORNERS = (
@@ -29,6 +36,7 @@ BOX_EDGES = (
 class _Hover(NamedTuple):
     window_id: int
     scene_id: int
+    tree_id: int
     target_id: int
     graph_revision: tuple | None
     objects: frozenset[tuple[str, int]]
@@ -69,7 +77,10 @@ def _output_under_mouse(node, left, top, x, y):
 
 def _target_under_mouse(window, mouse_x, mouse_y):
     area = next((area for area in window.screen.areas if _contains_mouse(area, mouse_x, mouse_y)), None)
-    if area is None or not editor._is_power_editor(area.spaces.active):
+    if area is None or area.type != 'NODE_EDITOR':
+        return None
+    node_type = MANAGEMENT_NODES.get(area.spaces.active.tree_type)
+    if node_type is None:
         return None
 
     region = None
@@ -92,7 +103,7 @@ def _target_under_mouse(window, mouse_x, mouse_y):
     active = tree.nodes.active
     hovered_node = None
     for node in reversed(list(tree.nodes)):
-        if node.bl_idname != editor.NODE_TYPE:
+        if node.bl_idname != node_type:
             continue
         x, top = editor._canvas_position(node)
         if x <= view_x <= x + node.width and top - editor._node_height(node) <= view_y <= top + 5:
@@ -101,8 +112,8 @@ def _target_under_mouse(window, mouse_x, mouse_y):
                 break
             if hovered_node is None or (node.select and not hovered_node.select):
                 hovered_node = node
-    if hovered_node is None:
-        return None
+    if hovered_node is None or node_type == AudioManagement.NODE_TYPE:
+        return hovered_node
     x, top = editor._canvas_position(hovered_node)
     outlet = _output_under_mouse(hovered_node, x, top, view_x, view_y)
     return outlet if outlet is not None else hovered_node
@@ -137,8 +148,9 @@ def _set_hover(window, target):
     global _hover
     is_outlet = isinstance(target, bpy.types.NodeSocket)
     revision = editor._output_load_signatures.get(target.id_data.as_pointer()) if is_outlet else None
-    origin = (window.as_pointer(), window.scene.as_pointer(), target.as_pointer(), revision)
-    if _hover is not None and _hover[:4] == origin:
+    origin = (window.as_pointer(), window.scene.as_pointer(), target.id_data.as_pointer(),
+              target.as_pointer(), revision)
+    if _hover is not None and _hover[:-1] == origin:
         return
     objects = _objects_downstream(target) if is_outlet else (target.stagehand_object,)
     targets = frozenset((obj.name, obj.as_pointer()) for obj in objects if obj is not None)
@@ -199,14 +211,17 @@ def _draw_highlight():
 
 class STAGEHAND_OT_track_power_hover(bpy.types.Operator):
     bl_idname = "stagehand.track_power_hover"
-    bl_label = "Track Power Management Hover"
+    bl_label = "Track Power and Audio Management Hover"
     bl_options = {'INTERNAL'}
 
     @classmethod
     def poll(cls, context):
         window = context.window
         return window is not None and (
-            _hover is not None or any(editor._is_power_editor(area.spaces.active) for area in window.screen.areas)
+            _hover is not None or any(
+                area.type == 'NODE_EDITOR' and area.spaces.active.tree_type in MANAGEMENT_NODES
+                for area in window.screen.areas
+            )
         )
 
     def invoke(self, context, event):
@@ -222,13 +237,18 @@ class STAGEHAND_OT_track_power_hover(bpy.types.Operator):
         return {'PASS_THROUGH'}
 
 
-def clear_closed_editor(power_windows):
-    if _hover is not None:
-        if not any(
-            window.as_pointer() == _hover.window_id and window.scene.as_pointer() == _hover.scene_id
-            for window in power_windows
-        ):
-            _clear_hover()
+def clear_closed_editor():
+    if _hover is None:
+        return
+    for window in bpy.context.window_manager.windows:
+        if window.as_pointer() != _hover.window_id or window.scene.as_pointer() != _hover.scene_id:
+            continue
+        for area in window.screen.areas:
+            if area.type == 'NODE_EDITOR':
+                tree = area.spaces.active.edit_tree
+                if tree is not None and tree.as_pointer() == _hover.tree_id:
+                    return
+    _clear_hover()
 
 
 @persistent

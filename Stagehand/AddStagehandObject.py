@@ -62,14 +62,24 @@ def _tag_view3d_redraw(context):
         if screen is None:
             continue
         for area in screen.areas:
-            if area.type in {'VIEW_3D', 'PROPERTIES'}:
+            if area.type in {'VIEW_3D', 'PROPERTIES', 'NODE_EDITOR'}:
                 area.tag_redraw()
+
+
+def apply_audio_value(context, targets, property_name, value, *, owner=None):
+    global _audio_multi_edit_suppression
+    _audio_multi_edit_suppression += 1
+    try:
+        for target in targets:
+            if target != owner:
+                setattr(target.stagehand, property_name, value)
+    finally:
+        _audio_multi_edit_suppression -= 1
+    _tag_view3d_redraw(context)
 
 
 def _make_audio_multi_edit_update(property_name):
     def update(stagehand, context):
-        global _audio_multi_edit_suppression
-
         if _audio_band_update_suppression:
             return
         if property_name in {"audioHighpass", "audioLowpass"}:
@@ -77,12 +87,15 @@ def _make_audio_multi_edit_update(property_name):
         if _audio_multi_edit_suppression or context is None:
             return
         owner = getattr(stagehand, "id_data", None)
-        if (
-            owner is None
-            or owner != getattr(context, "active_object", None)
-            or not _stagehand_has_tag(stagehand, AUDIO_SOURCE_TAG)
-        ):
+        if owner is None or not _stagehand_has_tag(stagehand, AUDIO_SOURCE_TAG):
             return
+        if getattr(getattr(context, "area", None), "type", None) == 'NODE_EDITOR':
+            from . import AudioManagement
+            targets = AudioManagement.sidebar_audio_sources(context, owner)
+        else:
+            if owner != getattr(context, "active_object", None):
+                return
+            targets = _selected_audio_source_objects(context)
 
         value = getattr(stagehand, property_name)
         if hasattr(value, "to_list") or not isinstance(value, (bool, int, float, str)):
@@ -91,16 +104,7 @@ def _make_audio_multi_edit_update(property_name):
             except TypeError:
                 pass
 
-        _audio_multi_edit_suppression += 1
-        try:
-            for target in _selected_audio_source_objects(context):
-                if target == owner:
-                    continue
-                setattr(target.stagehand, property_name, value)
-        finally:
-            _audio_multi_edit_suppression -= 1
-
-        _tag_view3d_redraw(context)
+        apply_audio_value(context, targets, property_name, value, owner=owner)
 
     return update
 
@@ -264,6 +268,13 @@ class StagehandObject(bpy.types.PropertyGroup):
         name="Muted",
         default=False,
         update=_make_audio_multi_edit_update("audioMuted"),
+    )
+
+    audioSolo: bpy.props.BoolProperty(
+        name="Solo",
+        description="Only soloed sources contribute while any Solo is on. Mute takes priority",
+        default=False,
+        update=_make_audio_multi_edit_update("audioSolo"),
     )
 
     audioAttenuation: bpy.props.FloatProperty(
@@ -526,6 +537,7 @@ def _apply_stagehand_catalogue_data(obj, asset_data=None, preserve_links=False):
         stagehand.audioDelayMeters = 0.0
         stagehand.audioReversePolarity = False
         stagehand.audioMuted = False
+        stagehand.audioSolo = False
         stagehand.audioAttenuation = 0.0
         stagehand.audioOmnidirectional = False
         stagehand.audioLowpass = 20000.0
@@ -553,6 +565,7 @@ def _apply_stagehand_catalogue_data(obj, asset_data=None, preserve_links=False):
     stagehand.audioDelayMeters = float(audio_data.get("delayMeters", 0.0))
     stagehand.audioReversePolarity = bool(audio_data.get("reversePolarity", False))
     stagehand.audioMuted = bool(audio_data.get("muted", False))
+    stagehand.audioSolo = False
     stagehand.audioAttenuation = float(audio_data.get("attenuation", 0.0))
     stagehand.audioOmnidirectional = bool(audio_data.get("omnidirectional", False))
     phase_mode = str(audio_data.get("phaseMode", "none")).strip().upper()
@@ -653,6 +666,22 @@ def _selected_stagehand_objects(context):
         for obj in context.selected_objects
         if getattr(obj, "stagehand", None) is not None and obj.stagehand.is_stagehand_object
     ]
+
+
+def draw_audio_parameters(layout, stagehand):
+    layout.prop(stagehand, "audioSplAtOneMeter")
+    layout.prop(stagehand, "audioAttenuation")
+    layout.prop(stagehand, "audioDelayMeters")
+    layout.prop(stagehand, "audioHighpass")
+    layout.prop(stagehand, "audioLowpass")
+    layout.prop(stagehand, "audioReversePolarity")
+    layout.prop(stagehand, "audioOmnidirectional")
+    if not stagehand.audioOmnidirectional:
+        layout.prop(stagehand, "audioHorizontalDispersion")
+        layout.prop(stagehand, "audioVerticalDispersion")
+        layout.prop(stagehand, "audioNearDispersionDistance")
+        layout.prop(stagehand, "audioDispersionPlaneSize")
+    layout.prop(stagehand, "audioSourceOffset")
 
 
 class STAGEHAND_OT_add_object(bpy.types.Operator):
@@ -761,19 +790,8 @@ class STAGEHAND_PT_object_properties(bpy.types.Panel):
                     icon='INFO',
                 )
             audio_box.prop(stagehand, "audioMuted")
-            audio_box.prop(stagehand, "audioSplAtOneMeter")
-            audio_box.prop(stagehand, "audioAttenuation")
-            audio_box.prop(stagehand, "audioDelayMeters")
-            audio_box.prop(stagehand, "audioHighpass")
-            audio_box.prop(stagehand, "audioLowpass")
-            audio_box.prop(stagehand, "audioReversePolarity")
-            audio_box.prop(stagehand, "audioOmnidirectional")
-            if not stagehand.audioOmnidirectional:
-                audio_box.prop(stagehand, "audioHorizontalDispersion")
-                audio_box.prop(stagehand, "audioVerticalDispersion")
-                audio_box.prop(stagehand, "audioNearDispersionDistance")
-                audio_box.prop(stagehand, "audioDispersionPlaneSize")
-            audio_box.prop(stagehand, "audioSourceOffset")
+            audio_box.prop(stagehand, "audioSolo")
+            draw_audio_parameters(audio_box, stagehand)
 
 
 classes = (

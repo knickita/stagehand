@@ -36,14 +36,14 @@ class AudioVisualizationTests(unittest.TestCase):
         self.assertEqual(2, len(vio["audio"]["dispersionPlaneSize"]))
         self.assertEqual([0.0, 0.0, -0.127], vio["audio"]["sourceOffset"])
 
-    def test_vio_s218_is_an_unconnectable_omnidirectional_source(self):
+    def test_vio_s218_is_an_omnidirectional_source_with_only_power_links(self):
         catalogue = json.loads((ROOT / "Catalogue.json").read_text(encoding="utf-8"))
         sub = next(item for item in catalogue["items"] if item["uniqueId"] == 68)
 
         self.assertEqual("vio S218", sub["name"])
         self.assertEqual("Models/Audio/vio_s218", sub["mesh3d"])
         self.assertEqual(["audiosource"], sub["tags"])
-        self.assertEqual([], sub["links"])
+        self.assertEqual([9, 10], [link["type"] for link in sub["links"]])
         self.assertTrue(sub["audio"]["omnidirectional"])
         self.assertEqual(143.0, sub["audio"]["splAtOneMeter"])
         self.assertEqual("none", sub["audio"]["phaseMode"])
@@ -98,6 +98,7 @@ class AudioVisualizationTests(unittest.TestCase):
         source = (ROOT / "AddStagehandObject.py").read_text(encoding="utf-8")
         audio_properties = (
             "audioMuted",
+            "audioSolo",
             "audioHighpass",
             "audioLowpass",
             "audioSplAtOneMeter",

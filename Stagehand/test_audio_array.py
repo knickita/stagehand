@@ -36,7 +36,7 @@ class AudioArrayTests(unittest.TestCase):
         )
         self.assertEqual(
             [link["type"] for link in self.vio["links"]],
-            [48, 49],
+            [48, 49, 9, 10],
         )
         self.assertEqual(self.vio["links"][0]["posdir"][:3], [0.0, 0.0, 0.0])
         self.assertEqual(
@@ -53,7 +53,7 @@ class AudioArrayTests(unittest.TestCase):
         self.assertEqual(default_link_allow_rotations(49), "none")
         self.assertEqual(
             [link["allowrotations"] for link in self.vio["links"]],
-            ["none", "none"],
+            ["none", "none", "none", "none"],
         )
 
     def test_vio_child_rotation_constraint(self):

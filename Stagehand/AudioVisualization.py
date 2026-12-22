@@ -203,7 +203,7 @@ def _tag_view3d_redraw():
         if screen is None:
             continue
         for area in screen.areas:
-            if area.type == 'VIEW_3D':
+            if area.type in {'VIEW_3D', 'NODE_EDITOR'}:
                 area.tag_redraw()
 
 
@@ -226,27 +226,26 @@ def _has_audio_source_tag(obj):
     )
 
 
+def scene_audio_sources(scene):
+    return [obj for obj in scene.objects if _has_audio_source_tag(obj)]
+
+
+def active_audio_sources(sources):
+    solo = any(obj.stagehand.audioSolo for obj in sources)
+    return [
+        obj for obj in sources
+        if not obj.stagehand.audioMuted and (not solo or obj.stagehand.audioSolo)
+    ]
+
+
 def _visible_audio_sources(context):
-    sources = []
-    for obj in context.scene.objects:
-        if not _has_audio_source_tag(obj):
-            continue
-        if obj.stagehand.audioMuted:
-            continue
-        sources.append(obj)
-    return sorted(sources, key=lambda obj: obj.name_full)
+    sources = scene_audio_sources(context.scene)
+    return sorted(active_audio_sources(sources), key=lambda obj: obj.name_full)
 
 
 def audio_source_counts(context):
-    sources = [
-        obj
-        for obj in context.scene.objects
-        if _has_audio_source_tag(obj)
-    ]
-    active_count = sum(
-        1 for obj in sources if not obj.stagehand.audioMuted
-    )
-    return active_count, len(sources)
+    sources = scene_audio_sources(context.scene)
+    return len(active_audio_sources(sources)), len(sources)
 
 
 def _source_uniform_data(context):

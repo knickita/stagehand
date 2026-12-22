@@ -28,6 +28,7 @@ LoadCatalogue = _load_submodule("LoadCatalogue")
 Recipes = _load_submodule("Recipes")
 StagehandControls = _load_submodule("StagehandControls")
 AudioVisualization = _load_submodule("AudioVisualization")
+AudioManagement = _load_submodule("AudioManagement")
 MenuConfiguration = _load_submodule("MenuConfiguration")
 MvrImport = _load_submodule("MvrImport")
 Alerts = _load_submodule("Alerts")
@@ -54,6 +55,7 @@ classes = (
     Recipes,
     StagehandControls,
     AudioVisualization,
+    AudioManagement,
     MvrImport,
     PdfDrawings,
     PowerManagement,
