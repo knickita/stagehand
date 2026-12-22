@@ -59,7 +59,8 @@
                     "type": 49,
                     "allowrotations": "none"
                 }
-            ]
+            ],
+            "watt": 900.0
         },
         {
             "name": "vio S218",
@@ -96,7 +97,8 @@
                     0.26
                 ]
             },
-            "links": []
+            "links": [],
+            "watt": 3200.0
         },
         {
             "name": "litecQX30-29cm",
