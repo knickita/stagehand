@@ -395,6 +395,7 @@ class STAGEHAND_OT_generate_power_lines(bpy.types.Operator):
                 result.power_line_routes,
                 result.power_line_roots,
                 profiler=profiler,
+                relay_circuit_ids=result.relay_circuit_ids,
             )
             (
                 _threephase_obj,
@@ -433,11 +434,12 @@ class STAGEHAND_OT_generate_power_lines(bpy.types.Operator):
         except (RuntimeError, ValueError) as exc:
             self.report({'WARNING'}, f"Power lines generated, but graph refresh failed: {exc}")
 
-        used_outputs = len(result.power_line_output_assignments)
+        used_outputs = result.required_power_lines - result.missing_16a_outputs
+        relay_count = len(result.relay_circuit_ids)
         used_threephase_outputs = len(result.threephase_output_assignments)
         message = (
             f"Generated {result.required_power_lines} monophase power lines from "
-            f"{used_outputs} 16A outputs, {link_count} cable spans, "
+            f"{used_outputs} 16A outputs with {relay_count} equipment relays, {link_count} cable spans, "
             f"{node_count} cable nodes, {vertex_count} vertices, {face_count} faces; "
             f"generated {used_threephase_outputs} of {result.required_threephase_lines} "
             f"threephase cables, {threephase_link_count} cable spans, "

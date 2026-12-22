@@ -1009,6 +1009,7 @@ def build_power_lines_mesh(
     material_name=POWER_LINES_MATERIAL_NAME,
     cable_radius_scale=1.0,
     profiler=None,
+    relay_circuit_ids=None,
 ):
     if power_line_routes is None:
         render_nodes, render_links = _build_render_graph(solver, cable_anchor_offsets, cable_radius_scale)
@@ -1065,6 +1066,8 @@ def build_power_lines_mesh(
             vertices=len(vertices),
             faces=len(faces),
         )
+    if relay_circuit_ids:
+        face_line_ids = [relay_circuit_ids.get(line_id, line_id) for line_id in face_line_ids]
     _apply_power_line_colors(mesh, face_line_ids, cable_color_mode)
     if profiler is not None:
         profiler.step(f"mesh {object_name} apply colors", face_colors=len(face_line_ids))

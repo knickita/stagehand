@@ -201,30 +201,6 @@ def _update_output_loads(tree, nodes):
     return True
 
 
-def _graph_columns(nodes, edges):
-    downstream = defaultdict(list)
-    incoming = dict.fromkeys(nodes, 0)
-    for source, destination in edges:
-        downstream[source].append(destination)
-        incoming[destination] += 1
-
-    columns = dict.fromkeys(nodes, 0)
-    queue = deque(node for node in nodes if incoming[node] == 0)
-    while queue:
-        source = queue.popleft()
-        for destination in downstream[source]:
-            columns[destination] = max(columns[destination], columns[source] + 1)
-            incoming[destination] -= 1
-            if incoming[destination] == 0:
-                queue.append(destination)
-
-    # Keep equipment with cyclic wiring visible even when it cannot be ordered.
-    for node in nodes:
-        if incoming[node] > 0:
-            columns[node] = 0
-    return columns
-
-
 def _canvas_position(node):
     x, y = node.location
     y += getattr(node, "collapse_offset", 0.0)
@@ -291,62 +267,98 @@ def _node_height(node):
     return 72 + 20 * (len(node.inputs) + len(node.outputs)) + warning_height
 
 
-def _place_columns(columns, x, top):
-    bottom = top
-    for column in columns:
-        y = top
-        right = x
-        for row in column:
-            if len(row) > 1:
-                y -= CABLE_LANE_HEIGHT
-            next_x = x
-            for node in row:
-                _set_canvas_position(node, next_x, y)
-                next_x += node.width + NODE_COLUMN_GAP
-            right = max(right, next_x)
-            y -= max(_node_height(node) for node in row) + NODE_ROW_GAP
-        bottom = min(bottom, y)
-        x = right
-    return bottom
+def _power_branches(tree, nodes):
+    equipment = set(nodes)
+    routes = _output_routes(tree)
+    downstream = defaultdict(list)
+    incoming = set()
+    for node in nodes:
+        for outlet in node.outputs:
+            loads, junctions = routes.get(outlet, ((), {}))
+            for socket in loads:
+                if socket.node in equipment:
+                    # Taps on a shared cable stay in one horizontal row.
+                    row = outlet if junctions else socket
+                    downstream[node].append((socket.node, row))
+                    incoming.add(socket.node)
+
+    connected = incoming | downstream.keys()
+    ordered = sorted(nodes, key=lambda node: (node.label.casefold(), node.name))
+    isolated = [node for node in ordered if node not in connected]
+    roots = [node for node in ordered if node in connected and node not in incoming]
+    roots.sort(key=lambda node: not (node.stagehand_object and is_power_supply(node.stagehand_object)))
+
+    # Visit each node once, including shared loads and components with a cycle.
+    branches = {}
+    forest = []
+    for root in roots + [node for node in ordered if node in incoming]:
+        if root in branches:
+            continue
+        forest.append(root)
+        pending = [(root, None, None)]
+        while pending:
+            node, parent, row = pending.pop()
+            if node in branches:
+                continue
+            branches[node] = defaultdict(list)
+            if parent is not None:
+                branches[parent][row].append(node)
+            for child, child_row in reversed(downstream.get(node, ())):
+                pending.append((child, node, child_row))
+    return forest, branches, isolated
 
 
 def _arrange_nodes(tree, nodes, x, top):
-    equipment = set(nodes)
-    routes = _output_routes(tree)
-    edges = [
-        (outlet.node, socket.node)
-        for outlet, (loads, _) in routes.items()
-        for socket in loads
-        if outlet.node in equipment and socket.node in equipment
-    ]
-    connected = {node for edge in edges for node in edge}
-    ranks = _graph_columns(connected, edges)
-    columns = defaultdict(list)
-    grouped = set()
-    for outlet, (loads, junctions) in routes.items():
-        if not junctions:
-            continue
-        rows = defaultdict(list)
-        for socket in loads:
-            node = socket.node
-            if node in ranks and node not in grouped and node != outlet.node:
-                grouped.add(node)
-                rows[ranks[node]].append(node)
-        for rank, row in rows.items():
-            columns[rank].append(row)
-    isolated = []
-    for node in sorted(nodes, key=lambda node: (node.label.casefold(), node.name)):
-        if node in connected:
-            if node not in grouped:
-                columns[ranks[node]].append([node])
-        else:
-            isolated.append([node])
+    forest, branches, isolated = _power_branches(tree, nodes)
+    offsets = {}
+    widths = {}
+    heights = {}
+    lanes = {}
+    # Measure descendants first so the next outlet starts below the entire branch.
+    for node in reversed(branches):
+        widths[node] = node.width
+        lanes[node] = 0
+        depth = 0
+        for row in branches[node].values():
+            lane = max(lanes[child] for child in row)
+            if len(row) > 1:
+                lane = CABLE_LANE_HEIGHT
+            if depth:
+                depth += NODE_ROW_GAP + lane
+            else:
+                lanes[node] = lane
+            right = node.width
+            for child in row:
+                right += NODE_COLUMN_GAP
+                offsets[child] = (right, -depth)
+                right += widths[child]
+            widths[node] = max(widths[node], right)
+            depth += max(heights[child] for child in row)
+        heights[node] = max(_node_height(node), depth)
 
-    top = _place_columns((columns[rank] for rank in sorted(columns)), x, top)
+    for index, root in enumerate(forest):
+        if index:
+            top -= lanes[root]
+        pending = [(root, x, top)]
+        while pending:
+            node, left, y = pending.pop()
+            _set_canvas_position(node, left, y)
+            for row in reversed(branches[node].values()):
+                for child in reversed(row):
+                    dx, dy = offsets[child]
+                    pending.append((child, left + dx, y + dy))
+        top -= heights[root] + NODE_ROW_GAP
+
     if isolated:
         # A grid keeps uncabled equipment compact even before any lines are generated.
         column_count = max(1, round(sqrt(len(isolated) / 2)))
-        _place_columns((isolated[index::column_count] for index in range(column_count)), x, top)
+        for index in range(column_count):
+            column = isolated[index::column_count]
+            y = top
+            for node in column:
+                _set_canvas_position(node, x, y)
+                y -= _node_height(node) + NODE_ROW_GAP
+            x += max(node.width for node in column) + NODE_COLUMN_GAP
 
 
 def _place_junctions(tree, movable):

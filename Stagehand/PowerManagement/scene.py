@@ -1,6 +1,7 @@
-from collections import defaultdict, deque
+from collections import Counter, defaultdict, deque
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field, replace
+from math import dist
 import os
 
 import bpy
@@ -17,7 +18,7 @@ from ..LinkTypes import (
     are_link_types_compatible,
 )
 from .phase_patch import OutletCandidate, balance_panels
-from .routing import power_line_topology
+from .routing import RelayCandidate, optimize_relays, power_line_topology
 from .solver import PowerInputNode, PowerSolver, PowerSolverError, position_key
 
 try:
@@ -85,6 +86,7 @@ class PowerGenerationResult:
     power_line_output_assignments: dict = field(default_factory=dict)
     power_line_routes: dict = field(default_factory=dict)
     power_line_roots: dict = field(default_factory=dict)
+    relay_circuit_ids: dict = field(default_factory=dict)
     required_threephase_lines: int = 0
     available_threephase_outputs: int = 0
     missing_threephase_outputs: int = 0
@@ -293,6 +295,25 @@ def _point_inside_obstacle(point, obstacle):
     )
 
 
+def _segment_intersects_obstacle(start, end, inverse_transform):
+    # Intersect the segment with the same local box used to filter cable anchors.
+    start = inverse_transform @ Vector(start)
+    end = inverse_transform @ Vector(end)
+    first, last = 0.0, 1.0
+    for origin, target in zip(start, end):
+        delta = target - origin
+        if abs(delta) < 1e-9:
+            if abs(origin) > 0.5:
+                return False
+            continue
+        intersections = sorted(((-0.5 - origin) / delta, (0.5 - origin) / delta))
+        first = max(first, intersections[0])
+        last = min(last, intersections[1])
+        if first > last:
+            return False
+    return True
+
+
 def _collect_structure_vertices(resolution, collect_offsets=False):
     vertices_by_key = {}
     offsets_by_key = {}
@@ -459,11 +480,11 @@ def _iter_power_output_nodes(objects):
             yield tuple(position), _power_link_label(obj, link_index)
 
 
-def _iter_power_16a_output_nodes():
+def _iter_monophase_output_nodes():
     for obj in _iter_stagehand_objects():
         object_uid = ensure_stagehand_uid(obj)
         for link_index, link in enumerate(obj.stagehand.links):
-            if int(link.type) != POWER_16A_OUTPUT_TYPE:
+            if int(link.type) not in POWER_OUTPUT_TYPES:
                 continue
             position, _rotation = _link_world_transform(obj, link)
             yield PowerOutputNode(
@@ -661,11 +682,10 @@ def _power_input_link_uids_by_node(solver, input_power_nodes):
     return input_link_uids_by_node
 
 
-def _generated_powerline_connections(solver, required_line_ids, assignments, input_link_uids_by_node):
+def _generated_powerline_connections(solver, assignments, input_link_uids_by_node):
     generated_connections = {}
-    for line_id in required_line_ids:
-        assignment = assignments.get(line_id)
-        if assignment is None or not assignment.output_link_uid:
+    for line_id, assignment in assignments.items():
+        if not assignment.output_link_uid:
             continue
         destination_nodes = assignment.destination_node_ids or _line_destination_nodes(solver, line_id)
         for destination in destination_nodes:
@@ -878,6 +898,85 @@ def _power_links_are_compatible(input_link_type, output_link_type):
     except (TypeError, ValueError):
         return False
 
+
+def _apply_power_line_relays(solver, assignments, roots, routes, input_nodes, relay_outlets):
+    if not assignments or not relay_outlets:
+        return {}
+
+    manual = ProjectDatabase.get_connections()
+    root_outlets = {assignment.output_link_uid for assignment in assignments.values()}
+    outlets_by_object = defaultdict(list)
+    outlets_by_uid = {}
+    for outlet in _resolve_power_output_nodes(solver, relay_outlets, "Relay output"):
+        if not outlet.link_uid or outlet.link_uid in root_outlets or manual.get(outlet.link_uid):
+            continue
+        outlets_by_object[outlet.object_uid].append(outlet)
+        outlets_by_uid[outlet.link_uid] = outlet
+    if not outlets_by_uid:
+        return {}
+
+    inputs_by_node = {
+        _node_id_for_position(solver, inlet.position): inlet for inlet in input_nodes
+    }
+    destination_uses = Counter(
+        node for assignment in assignments.values() for node in assignment.destination_node_ids
+    )
+    obstacles = [obj.matrix_world.inverted_safe() for obj in _iter_power_obstacles()]
+    relay_circuit_ids = {}
+    next_line_id = max(assignments) + 1
+
+    for line_id, assignment in tuple(assignments.items()):
+        destinations = assignment.destination_node_ids
+        if len(destinations) < 2:
+            continue
+        eligible = {
+            node: inputs_by_node[node] for node in destinations
+            if destination_uses[node] == 1 and node in inputs_by_node
+            and inputs_by_node[node].link_uid and not manual.get(inputs_by_node[node].link_uid)
+        }
+        candidates = []
+        for source_node, source in eligible.items():
+            for outlet in outlets_by_object.get(source.object_uid, ()):
+                for target_node, inlet in eligible.items():
+                    if inlet.object_uid == source.object_uid or not _power_links_are_compatible(
+                        inlet.link_type, outlet.link_type
+                    ):
+                        continue
+                    if any(_segment_intersects_obstacle(outlet.position, inlet.position, box) for box in obstacles):
+                        continue
+                    candidates.append(RelayCandidate(
+                        source_node, target_node, outlet.link_uid, dist(outlet.position, inlet.position)
+                    ))
+
+        trunk, relays = optimize_relays(
+            assignment.output_node_id, routes[line_id], destinations, candidates, solver.nodes
+        )
+        if not relays:
+            continue
+        assignments[line_id] = replace(
+            assignment, destination_node_ids=tuple(node for node in destinations if node not in relays)
+        )
+        routes[line_id] = trunk
+        for target, candidate in relays.items():
+            outlet = outlets_by_uid[candidate.outlet_uid]
+            assignments[next_line_id] = PowerLineOutputAssignment(
+                line_id=next_line_id,
+                output_index=outlet.link_index,
+                output_node_id=outlet.node_id,
+                output_label=outlet.label,
+                output_position=outlet.position,
+                output_object_uid=outlet.object_uid,
+                output_link_uid=outlet.link_uid,
+                destination_node_ids=(target,),
+            )
+            roots[next_line_id] = outlet.node_id
+            routes[next_line_id] = {(outlet.node_id, target)} if outlet.node_id != target else set()
+            relay_circuit_ids[next_line_id] = line_id
+            next_line_id += 1
+
+    return relay_circuit_ids
+
+
 def _threephase_feeders(input_nodes, output_nodes, assignments):
     """Find the supply outlet shared by panels on the same three-phase feed."""
     if not input_nodes or not output_nodes:
@@ -1003,12 +1102,20 @@ def generate_power_solution(
     if profiler is not None:
         profiler.step("calculate structure edges", edges=len(route_edges))
 
-    power_16a_outputs = list(_iter_power_16a_output_nodes())
+    monophase_outputs = list(_iter_monophase_output_nodes())
     threephase_outputs = list(_iter_threephase_output_nodes())
     threephase_input_nodes = list(_iter_threephase_input_nodes())
     starting_position, starting_label = _find_starting_power_node(context)
     power_nodes = [PowerInputNode(starting_position, 0, starting_label)]
     input_power_nodes = list(_iter_power_input_nodes())
+    inlet_counts = Counter(inlet.object_uid for inlet in (*input_power_nodes, *threephase_input_nodes))
+    monophase_consumers = {inlet.object_uid for inlet in input_power_nodes if inlet.consumption > 0}
+    relay_objects = {inlet.object_uid for inlet in input_power_nodes if inlet_counts[inlet.object_uid] == 1}
+    power_16a_outputs = [
+        outlet for outlet in monophase_outputs
+        if outlet.link_type == POWER_16A_OUTPUT_TYPE and outlet.object_uid not in monophase_consumers
+    ]
+    relay_outlets = [outlet for outlet in monophase_outputs if outlet.object_uid in relay_objects]
     power_nodes.extend(input_power_nodes)
     if profiler is not None:
         profiler.step(
@@ -1025,6 +1132,7 @@ def generate_power_solution(
 
     graph_attachment_nodes = list(power_nodes)
     graph_attachment_nodes.extend(power_16a_outputs)
+    graph_attachment_nodes.extend(relay_outlets)
     graph_attachment_nodes.extend(threephase_input_nodes)
     graph_attachment_nodes.extend(threephase_outputs)
     power_edges = _calculate_power_edges(structure_vertices, graph_attachment_nodes)
@@ -1084,6 +1192,12 @@ def generate_power_solution(
             routes=len(power_line_routes),
         )
 
+    relay_circuit_ids = _apply_power_line_relays(
+        solver, assignments, power_line_roots, power_line_routes, input_power_nodes, relay_outlets
+    )
+    if profiler is not None:
+        profiler.step("optimize monophase relays", relays=len(relay_circuit_ids))
+
     missing_16a_outputs = len(missing_line_ids)
     missing_threephase_outputs = len(missing_threephase_inputs)
     if missing_16a_outputs:
@@ -1100,7 +1214,6 @@ def generate_power_solution(
     input_uids_by_node = _power_input_link_uids_by_node(solver, input_power_nodes)
     generated_powerline_connections = _generated_powerline_connections(
         solver,
-        required_line_ids,
         assignments,
         input_uids_by_node,
     )
@@ -1170,6 +1283,7 @@ def generate_power_solution(
         power_line_output_assignments=assignments,
         power_line_routes=power_line_routes,
         power_line_roots=power_line_roots,
+        relay_circuit_ids=relay_circuit_ids,
         required_threephase_lines=len(threephase_input_nodes),
         available_threephase_outputs=len(threephase_outputs),
         missing_threephase_outputs=missing_threephase_outputs,

@@ -1,4 +1,65 @@
-from collections import defaultdict
+from collections import Counter, defaultdict
+from dataclasses import dataclass
+from math import dist
+
+
+@dataclass(frozen=True)
+class RelayCandidate:
+    source: int
+    target: int
+    outlet_uid: str
+    length: float
+
+
+def optimize_relays(root, edges, destinations, candidates, positions):
+    """Replace branches of one circuit with shorter outlet-to-inlet leads."""
+    if not candidates:
+        return edges, {}
+
+    parents = {child: parent for parent, child in edges}
+    paths = {}
+    edge_uses = Counter()
+    edge_lengths = {edge: dist(positions[edge[0]], positions[edge[1]]) for edge in edges}
+    for destination in destinations:
+        path = []
+        node = destination
+        while node != root:
+            parent = parents[node]
+            path.append((parent, node))
+            node = parent
+        paths[destination] = path
+        edge_uses.update(path)
+
+    relays = {}
+    used_outlets = set()
+    while True:
+        removable_lengths = {
+            target: sum(edge_lengths[edge] for edge in path if edge_uses[edge] == 1)
+            for target, path in paths.items()
+        }
+        best = None
+        best_cost = None
+        for candidate in candidates:
+            if candidate.target not in paths or candidate.outlet_uid in used_outlets:
+                continue
+            extra_length = candidate.length - removable_lengths[candidate.target]
+            cost = (extra_length, candidate.length)
+            if extra_length > 1e-6 or (best_cost is not None and cost >= best_cost):
+                continue
+
+            source = candidate.source
+            while source in relays:
+                source = relays[source].source
+            if source != candidate.target:
+                best, best_cost = candidate, cost
+
+        if best is None:
+            break
+        relays[best.target] = best
+        used_outlets.add(best.outlet_uid)
+        edge_uses.subtract(paths.pop(best.target))
+
+    return {edge for edge, uses in edge_uses.items() if uses}, relays
 
 
 def _compressed_edges(children, root):
